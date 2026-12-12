@@ -93,7 +93,7 @@ object DocStore {
 
     /**
      * Startup sweep. Removes cache files that no longer belong to anything: previews of deleted
-     * PDFs, shared copies once the receiving app has had time to read them, placed-signature
+     * PDFs, shared copies a day old (a receiving app may read them much later), placed-signature
      * copies (a new process can't still be editing), and work files older than a day.
      */
     fun sweepCaches(ctx: Context) {
@@ -104,7 +104,7 @@ object DocStore {
             }
         }
         runCatching {
-            ShareProvider.shareDir(ctx).listFiles()?.forEach { if (now - it.lastModified() > 15 * 60_000L) it.deleteRecursively() }
+            ShareProvider.shareDir(ctx).listFiles()?.forEach { if (now - it.lastModified() > 86_400_000L) it.deleteRecursively() }
         }
         runCatching {
             val live = list(ctx, Sort.NAME).map { PdfPages.thumbPrefix(it) }.toSet()

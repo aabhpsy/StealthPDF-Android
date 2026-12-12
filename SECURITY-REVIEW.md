@@ -33,7 +33,7 @@ All seven findings were addressed in the same pull request as this report:
    for real documents.
 2. **Cache retention:** deleting or renaming a PDF removes its previews and any shared copy; placed
    signature copies are deleted once the page is saved, the signature is removed or the editor is
-   closed; a startup sweep clears orphaned previews, shared copies older than 15 minutes, placed
+   closed; a startup sweep clears orphaned previews, shared copies older than a day, placed
    signatures and day-old work files. The delete message now mentions previews.
 3. **Bouncy Castle:** pinned to 1.87 (bcprov, bcpkix, bcutil) through a dependency constraint.
    PdfBox-Android's encryption paths (AES-128 and AES-256 with a password, and permission-only PDFs)

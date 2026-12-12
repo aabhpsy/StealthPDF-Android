@@ -76,7 +76,10 @@ class PdfPages(val file: File) : Closeable {
         val LOCK = Any()
 
         /** Previews are named after the file, so they can be found and removed with it. */
-        fun thumbPrefix(file: File) = "t" + Integer.toHexString(file.name.hashCode()) + "_"
+        fun thumbPrefix(file: File): String {
+            val h = java.security.MessageDigest.getInstance("SHA-256").digest(file.name.toByteArray(Charsets.UTF_8))
+            return "t" + h.take(12).joinToString("") { "%02x".format(it) } + "_"
+        }
 
         fun forgetThumbnails(file: File, cacheDir: File) {
             File(cacheDir, "thumbs").listFiles()?.forEach { if (it.name.startsWith(thumbPrefix(file))) it.delete() }
