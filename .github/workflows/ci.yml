@@ -24,10 +24,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      # Build the branch head itself; GitHub's test-merge ref isn't always ready right away.
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # This repository uses SHA-256 commit ids, which actions/checkout doesn't handle yet,
+      # so a plain git clone fetches the branch (git detects the format by itself).
+      - name: Check out
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          REPO: ${{ github.repository }}
+          WANT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git clone --depth 1 --branch "$BRANCH" "https://github.com/$REPO.git" .
+          echo "Building $(git rev-parse HEAD) (event commit $WANT)"
 
       - uses: actions/setup-java@v4
         with:

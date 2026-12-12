@@ -26,7 +26,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      # SHA-256 repository: a plain clone instead of actions/checkout.
+      - name: Check out
+        env:
+          BRANCH: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: git clone --depth 1 --branch "$BRANCH" "https://github.com/$REPO.git" .
 
       - name: Check version
         env:
