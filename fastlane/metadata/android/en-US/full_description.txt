@@ -1,0 +1,23 @@
+StealthPDF is a light PDF scanner and editor that works fully offline. It has no internet permission, no ads, no tracking, no account and never adds a watermark.
+
+<b>Scan</b>
+* Live page outline while you aim the camera
+* Straightens and cleans up each page: Auto color, Gray, Black & white or Original
+* Scan many pages in one go, adjust corners by hand
+
+<b>Organize</b>
+* Turn, move, delete and reverse pages, with undo
+* Merge PDFs, split by page ranges, copy pages into a new PDF
+* Add pages from the camera, photos or another PDF
+
+<b>Fill and sign</b>
+* Fill PDF forms and lock the answers when you're done
+* Type text anywhere on a page
+* Draw a signature once and reuse it
+
+<b>More</b>
+* Compress large PDFs
+* Remove a password you know, or printing and copying limits
+* Share or save PDFs anywhere on your phone
+
+StealthPDF is free and open source under the GPL v3.

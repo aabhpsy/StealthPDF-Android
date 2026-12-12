@@ -1,0 +1,179 @@
+package com.stealthpdf.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+class EdgeDetectorTest {
+
+    /** Paints a bright paper quad with dark "text" on a darker, noisy table. */
+    private fun scene(w: Int, h: Int, quad: Quad, paper: Int = 225, table: Int = 70, seed: Int = 1): GrayImage {
+        val rnd = Random(seed)
+        val img = GrayImage(w, h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val inside = inside(quad, x + 0.5, y + 0.5)
+            var v = if (inside) paper.toFloat() else table.toFloat()
+            // Gentle light falloff and noise.
+            v += (x.toFloat() / w - 0.5f) * 20f + rnd.nextInt(-12, 13)
+            img.data[y * w + x] = v.coerceIn(0f, 255f)
+        }
+        // Text lines inside the page.
+        val c = Pt((quad.tl.x + quad.br.x) / 2, (quad.tl.y + quad.br.y) / 2)
+        for (line in -6..6) {
+            val y = (c.y + line * h * 0.035).toInt()
+            for (x in (c.x - w * 0.18).toInt()..(c.x + w * 0.18).toInt()) {
+                for (t in 0..2) if (y + t in 0 until h && x in 0 until w && inside(quad, x + 0.5, y + t + 0.5)) img.data[(y + t) * w + x] = 40f
+            }
+        }
+        return img
+    }
+
+    private fun inside(q: Quad, x: Double, y: Double): Boolean {
+        val c = q.corners
+        var sign = 0
+        for (i in 0..3) {
+            val a = c[i]; val b = c[(i + 1) % 4]
+            val cross = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+            val s = if (cross >= 0) 1 else -1
+            if (sign == 0) sign = s else if (s != sign) return false
+        }
+        return true
+    }
+
+    private fun assertNear(expected: Quad, actual: Quad, tol: Double) {
+        expected.corners.zip(actual.corners).forEachIndexed { i, (e, a) ->
+            assertTrue("corner $i expected $e got $a", e.dist(a) <= tol)
+        }
+    }
+
+    @Test fun findsTiltedPage() {
+        val truth = Quad(Pt(180.0, 90.0), Pt(820.0, 140.0), Pt(760.0, 1050.0), Pt(130.0, 990.0))
+        val found = EdgeDetector.detect(scene(960, 1200, truth))
+        assertNotNull(found)
+        assertNear(truth, found!!, 16.0)
+    }
+
+    @Test fun findsPerspectivePage() {
+        // Wider at the bottom, as when the phone is held at an angle.
+        val truth = Quad(Pt(300.0, 200.0), Pt(1100.0, 210.0), Pt(1350.0, 1500.0), Pt(80.0, 1480.0))
+        val found = EdgeDetector.detect(scene(1440, 1800, truth, seed = 7))
+        assertNotNull(found)
+        assertNear(truth, found!!, 22.0)
+    }
+
+    @Test fun darkPageOnLightTable() {
+        val truth = Quad(Pt(100.0, 120.0), Pt(500.0, 100.0), Pt(520.0, 700.0), Pt(90.0, 690.0))
+        val found = EdgeDetector.detect(scene(640, 800, truth, paper = 90, table = 210, seed = 3))
+        assertNotNull(found)
+        assertNear(truth, found!!, 12.0)
+    }
+
+    @Test fun flatImageHasNoPage() {
+        val rnd = Random(5)
+        val img = GrayImage(400, 500, FloatArray(400 * 500) { 128f + rnd.nextInt(-3, 4) })
+        assertNull(EdgeDetector.detect(img))
+    }
+}
+
+class GeometryTest {
+    @Test fun ordersCorners() {
+        val q = Quad.fromUnordered(listOf(Pt(10.0, 200.0), Pt(200.0, 10.0), Pt(0.0, 0.0), Pt(210.0, 220.0)))
+        assertEquals(Pt(0.0, 0.0), q.tl)
+        assertEquals(Pt(200.0, 10.0), q.tr)
+        assertEquals(Pt(210.0, 220.0), q.br)
+        assertEquals(Pt(10.0, 200.0), q.bl)
+        assertTrue(q.isConvex())
+    }
+
+    @Test fun crossedQuadIsNotConvex() {
+        val q = Quad(Pt(0.0, 0.0), Pt(100.0, 100.0), Pt(100.0, 0.0), Pt(0.0, 100.0))
+        assertFalse(q.isConvex())
+    }
+
+    @Test fun outputSizeUsesLongerSides() {
+        val q = Quad(Pt(0.0, 0.0), Pt(100.0, 0.0), Pt(120.0, 200.0), Pt(-20.0, 200.0))
+        val (w, h) = q.outputSize()
+        assertEquals(140, w)
+        assertTrue(h in 200..202)
+    }
+}
+
+class EnhanceTest {
+    @Test fun shadowedPageBecomesCleanBlackAndWhite() {
+        val w = 300; val h = 400
+        val px = IntArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            // Paper gets darker toward the right (a shadow), with dark text rows.
+            val paper = (230 - x * 0.35).toInt()
+            val ink = y % 40 in 10..13 && x in 30..270
+            val v = if (ink) (paper * 0.3).toInt() else paper
+            px[y * w + x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+        }
+        Enhance.apply(px, w, h, ScanFilter.BLACK_WHITE)
+        var wrongPaper = 0; var wrongInk = 0
+        for (y in 0 until h) for (x in 0 until w) {
+            val ink = y % 40 in 10..13 && x in 30..270
+            val white = px[y * w + x] == -1
+            if (ink && white) wrongInk++
+            if (!ink && !white) wrongPaper++
+        }
+        assertTrue("paper pixels turned black: $wrongPaper", wrongPaper < w * h * 0.02)
+        assertTrue("ink pixels turned white: $wrongInk", wrongInk < 300 * 40 * 0.1)
+    }
+
+    @Test fun autoColorWhitensPaper() {
+        val w = 120; val h = 120
+        val px = IntArray(w * h) { (0xFF shl 24) or (180 shl 16) or (170 shl 8) or 150 } // yellowish dim paper
+        Enhance.apply(px, w, h, ScanFilter.AUTO_COLOR)
+        val c = px[60 * w + 60]
+        assertTrue(((c shr 16) and 0xFF) > 240 && (c and 0xFF) > 240)
+    }
+
+    @Test fun otsuSplitsTwoPeaks() {
+        val hist = IntArray(256)
+        hist[40] = 1000; hist[200] = 3000
+        val t = Enhance.otsu(hist)
+        assertTrue(t in 40 until 200)
+    }
+}
+
+class PagesTest {
+    @Test fun parsesRanges() {
+        assertEquals(listOf(0, 1, 2, 4), PageRanges.parse("1-3, 5", 10))
+        assertEquals(listOf(7, 8, 9), PageRanges.parse("8-", 10))
+        assertEquals(listOf(2, 1, 0), PageRanges.parse("3-1", 10))
+        assertNull(PageRanges.parse("0", 10))
+        assertNull(PageRanges.parse("4-12", 10))
+        assertNull(PageRanges.parse("abc", 10))
+        assertNull(PageRanges.parse(" ", 10))
+    }
+
+    @Test fun planEditsAndUndo() {
+        val p = PagePlan(4)
+        assertTrue(p.isUnchanged)
+        p.move(0, 3)
+        assertEquals(listOf(1, 2, 3, 0), p.list.map { it.source })
+        p.rotate(listOf(0), 90)
+        p.rotate(listOf(0), 270)
+        assertEquals(0, p.list[0].rotation)
+        assertFalse(p.delete(listOf(0, 1, 2, 3)))
+        assertTrue(p.delete(listOf(1)))
+        assertEquals(3, p.size)
+        p.undo(); p.undo(); p.undo(); p.undo()
+        assertTrue(p.isUnchanged)
+    }
+
+    @Test fun compressTargets() {
+        // A 3000 px wide scan drawn 8.27 in (595 pt) wide at 150 dpi should drop to ~1240 px.
+        val t = CompressLevel.targetPixels(3000, 4200, 595.0, 842.0, 150)
+        assertNotNull(t)
+        assertTrue(t!!.first in 1230..1245)
+        assertNull(CompressLevel.targetPixels(1200, 1700, 595.0, 842.0, 150))
+        assertTrue(CompressLevel.worthKeeping(1000, 900))
+        assertFalse(CompressLevel.worthKeeping(1000, 990))
+    }
+}
