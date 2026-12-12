@@ -55,7 +55,9 @@ in the merged manifest.
 README lines 30-32 correctly warn that anyone can sign an app with this key, but a user cannot easily
 verify that a downloaded test APK came from this repository. Android treats same-package, same-certificate
 installs as updates, so a malicious APK signed with the public key can replace an installed test build and
-inherit its private app data.
+inherit its private app data. The comment at `app/build.gradle.kts:6-7` says "Nothing secret lives in this
+repository"; that is misleading because the test keystore contains a private key, even though its
+password is intentionally public.
 
 Recommendation: keep the release key separate (already done), but move the test key into a GitHub Actions
 secret or generate a per-run test key. If a stable test key is required for install-over updates, publish
@@ -152,7 +154,8 @@ or enabling GitHub artifact attestations; the release currently publishes only a
 
 `app/build.gradle.kts:76-79` sets `lint { abortOnError = false; checkReleaseBuilds = false }`. CI runs
 `:core:test` and `:app:assembleDebug` only (`.github/workflows/ci.yml:53-54`); there are no app unit or
-instrumentation tests, and no dependency/vulnerability scan.
+instrumentation tests, no dependency/vulnerability scan, and the minified release build is only exercised
+by the manual release workflow.
 
 Recommendation: make lint fail on release builds, run `:app:lintDebug` in CI, and add focused tests for
 the storage and sharing boundaries (`DocStore.cleanName`, `Imports.copyIn` limits,
