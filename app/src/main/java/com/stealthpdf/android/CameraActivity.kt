@@ -1,0 +1,500 @@
+package com.stealthpdf.android
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ImageFormat
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.media.ImageReader
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Size
+import android.view.Gravity
+import android.view.OrientationEventListener
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.stealthpdf.core.EdgeDetector
+import com.stealthpdf.core.GrayImage
+import com.stealthpdf.core.Quad
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+
+/**
+ * The scanner camera: a live preview that outlines the page it sees, a shutter for as many
+ * pages as needed, and a torch for dim rooms. Photos go straight to the review screen.
+ */
+class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
+
+    private lateinit var texture: TextureView
+    private lateinit var overlay: PageOutline
+    private lateinit var shutter: Button
+    private lateinit var doneBtn: Button
+    private lateinit var torchBtn: Button
+    private lateinit var hint: TextView
+    private lateinit var container: FrameLayout
+
+    private var cameraThread: HandlerThread? = null
+    private var cameraHandler: Handler? = null
+    private var device: CameraDevice? = null
+    private var session: CameraCaptureSession? = null
+    private var reader: ImageReader? = null
+    private var previewSize: Size? = null
+    private var sensorOrientation = 90
+    private var jpegOrientation = 90
+    private var torchOn = false
+    private var hasFlash = false
+    private var capturing = false
+    private var counter = 0
+    private var opening = false
+    /** Bumped on every stop, so a camera that opens after a pause/resume is recognized as stale. */
+    private var generation = 0
+    private var resumed = false
+    private var cameraDenied = false
+
+    private val shots = ArrayList<File>()
+    private lateinit var sessionDir: File
+    private var target: String? = null
+    private lateinit var orientation: OrientationEventListener
+
+    private val detectExec = Executors.newSingleThreadExecutor()
+    private val detecting = AtomicBoolean(false)
+    private val detectTick = object : Runnable {
+        override fun run() {
+            sampleForOutline()
+            Ui.main.postDelayed(this, 450)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        target = intent.getStringExtra(ReviewActivity.EXTRA_TARGET)
+        sessionDir = File(DocStore.tmpDir(this), "scan_" + System.currentTimeMillis()).apply { mkdirs() }
+        savedInstanceState?.getStringArrayList("shots")?.let { list -> shots.addAll(list.map { File(it) }.filter { it.exists() }) }
+        savedInstanceState?.getString("dir")?.let { sessionDir = File(it).apply { mkdirs() } }
+
+        counter = shots.size + (sessionDir.list()?.size ?: 0)
+        container = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        texture = TextureView(this)
+        texture.surfaceTextureListener = this
+        overlay = PageOutline(this)
+        container.addView(texture, FrameLayout.LayoutParams(-1, -1))
+        container.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+
+        val top = hbox(10) {
+            addWrap(roundButton("Close") { finish() })
+            addWeighted(View(context))
+            torchBtn = roundButton("Light off") { toggleTorch() }
+            addWrap(torchBtn)
+        }
+        container.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+
+        hint = label("Hold the page flat and fill the frame", 14f, color = Color.WHITE).apply {
+            setShadowLayer(6f, 0f, 0f, Color.BLACK)
+            gravity = Gravity.CENTER
+        }
+        val bottom = vbox(14) {
+            addFill(hint, 6)
+            addFill(hbox {
+                addWeighted(roundButton("Photos") { pickPhotos() })
+                shutter = Button(context).apply {
+                    text = ""
+                    background = roundRect(Color.WHITE, dp(36).toFloat(), Ui.ACCENT, dp(5))
+                    setOnClickListener { takePicture() }
+                    contentDescription = "Take picture"
+                }
+                addView(shutter, LinearLayout.LayoutParams(dp(72), dp(72)).apply { marginStart = dp(16); marginEnd = dp(16) })
+                doneBtn = roundButton("Done") { finishScanning() }
+                addWeighted(doneBtn)
+            })
+        }
+        container.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        setContentView(container)
+        updateDone()
+
+        orientation = object : OrientationEventListener(this) {
+            override fun onOrientationChanged(o: Int) {
+                if (o == ORIENTATION_UNKNOWN) return
+                val device = ((o + 45) / 90 * 90) % 360
+                jpegOrientation = (sensorOrientation + device) % 360
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArrayList("shots", ArrayList(shots.map { it.path }))
+        outState.putString("dir", sessionDir.path)
+    }
+
+    private fun roundButton(text: String, onClick: (View) -> Unit) = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        setTextColor(Color.WHITE)
+        textSize = 14f
+        stateListAnimator = null
+        background = roundRect(0x66000000, dp(20).toFloat())
+        setPadding(dp(14), 0, dp(14), 0)
+        minHeight = dp(40); minimumHeight = dp(40)
+        setOnClickListener(onClick)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        if (orientation.canDetectOrientation()) orientation.enable()
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            // Ask once; after a "no" the Photos button still works and we don't keep asking.
+            if (!cameraDenied) requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
+            return
+        }
+        startCamera()
+    }
+
+    override fun onPause() {
+        resumed = false
+        Ui.main.removeCallbacks(detectTick)
+        orientation.disable()
+        stopCamera()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        detectExec.shutdownNow()
+        super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // onResume runs right after this and starts the camera when allowed.
+        if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
+            cameraDenied = true
+            hint.text = "Camera access is off. You can still bring in photos with the Photos button, or allow the camera in Settings."
+            shutter.isEnabled = false
+        }
+    }
+
+    // ---------- Camera ----------
+
+    private fun startCamera() {
+        if (cameraThread == null) {
+            cameraThread = HandlerThread("camera").also { it.start() }
+            cameraHandler = Handler(cameraThread!!.looper)
+        }
+        if (texture.isAvailable) openCamera() // otherwise onSurfaceTextureAvailable will
+        Ui.main.removeCallbacks(detectTick)
+        Ui.main.postDelayed(detectTick, 800)
+    }
+
+    private fun stopCamera() {
+        runCatching { session?.close() }
+        runCatching { device?.close() }
+        runCatching { reader?.close() }
+        session = null; device = null; reader = null
+        generation++
+        opening = false
+        cameraThread?.quitSafely()
+        cameraThread = null
+        cameraHandler = null
+        capturing = false
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openCamera() {
+        if (device != null || opening) return
+        val mgr = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        try {
+            val id = mgr.cameraIdList.firstOrNull {
+                mgr.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+            } ?: mgr.cameraIdList.firstOrNull() ?: run { cameraMissing(); return }
+            val ch = mgr.getCameraCharacteristics(id)
+            sensorOrientation = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            jpegOrientation = sensorOrientation
+            hasFlash = ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            torchBtn.visibility = if (hasFlash) View.VISIBLE else View.GONE
+            val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: run { cameraMissing(); return }
+
+            val jpegSizes = map.getOutputSizes(ImageFormat.JPEG).toList()
+            val photo = pickSize(jpegSizes, 13_000_000L, null)
+            val preview = pickSize(map.getOutputSizes(SurfaceTexture::class.java).toList(), 1920L * 1440, photo)
+            previewSize = preview
+            layoutPreview(preview)
+
+            reader = ImageReader.newInstance(photo.width, photo.height, ImageFormat.JPEG, 2).apply {
+                setOnImageAvailableListener({ r -> saveImage(r) }, cameraHandler)
+            }
+            opening = true
+            val gen = generation
+            // State callbacks run on the main thread so they still arrive after onPause.
+            mgr.openCamera(id, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    if (gen != generation) {
+                        // Opened for an earlier screen session that has since stopped.
+                        camera.close()
+                        if (resumed && device == null && !opening && texture.isAvailable && cameraHandler != null) openCamera()
+                        return
+                    }
+                    opening = false
+                    if (!resumed || cameraHandler == null || reader == null) { camera.close(); return }
+                    device = camera; startPreview()
+                }
+                override fun onDisconnected(camera: CameraDevice) {
+                    if (gen == generation) opening = false
+                    camera.close(); if (device === camera) device = null
+                }
+                override fun onError(camera: CameraDevice, error: Int) {
+                    if (gen == generation) opening = false
+                    camera.close(); if (device === camera) device = null
+                    if (gen != generation) return
+                    hint.text = "The camera is busy or unavailable. Close other camera apps and try again."
+                }
+            }, Ui.main)
+        } catch (e: CameraAccessException) {
+            opening = false; cameraMissing()
+        } catch (e: SecurityException) {
+            opening = false; cameraMissing()
+        }
+    }
+
+    private fun cameraMissing() {
+        hint.text = "No camera could be opened. You can bring in photos with the Photos button."
+        shutter.isEnabled = false
+    }
+
+    /** Largest size not above [maxArea], preferring the photo's 4:3-ish shape. */
+    private fun pickSize(sizes: List<Size>, maxArea: Long, match: Size?): Size {
+        val ratio = match?.let { it.width.toDouble() / it.height } ?: (4.0 / 3.0)
+        val fitting = sizes.filter { it.width.toLong() * it.height <= maxArea }.ifEmpty { sizes }
+        val sameShape = fitting.filter { abs(it.width.toDouble() / it.height - ratio) < 0.04 }
+        return (sameShape.ifEmpty { fitting }).maxBy { it.width.toLong() * it.height }
+    }
+
+    /** The phone stays upright here, so the sideways sensor image is shown tall. */
+    private fun layoutPreview(size: Size) {
+        Ui.main.post {
+            val w = container.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+            val h = (w.toLong() * size.width / size.height).toInt()
+            val lp = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
+            texture.layoutParams = lp
+            overlay.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
+        }
+    }
+
+    private fun startPreview() {
+        val dev = device ?: return
+        val st = texture.surfaceTexture ?: return
+        val size = previewSize ?: return
+        st.setDefaultBufferSize(size.width, size.height)
+        val surface = Surface(st)
+        val jpeg = reader?.surface ?: return
+        try {
+            @Suppress("DEPRECATION")
+            dev.createCaptureSession(listOf(surface, jpeg), object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(s: CameraCaptureSession) {
+                    session = s
+                    repeatPreview(surface)
+                }
+                override fun onConfigureFailed(s: CameraCaptureSession) {
+                    Ui.main.post { hint.text = "The camera couldn't start. Try again." }
+                }
+            }, cameraHandler)
+        } catch (e: Exception) {
+            hint.text = "The camera couldn't start. Try again."
+        }
+    }
+
+    private var previewSurface: Surface? = null
+
+    private fun repeatPreview(surface: Surface? = previewSurface) {
+        val dev = device ?: return
+        val s = session ?: return
+        surface ?: return
+        previewSurface = surface
+        try {
+            val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            b.addTarget(surface)
+            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            b.set(CaptureRequest.FLASH_MODE, if (torchOn) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
+            s.setRepeatingRequest(b.build(), null, cameraHandler)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun toggleTorch() {
+        torchOn = !torchOn
+        torchBtn.text = if (torchOn) "Light on" else "Light off"
+        cameraHandler?.post { repeatPreview() }
+    }
+
+    private fun takePicture() {
+        val dev = device ?: return
+        val s = session ?: return
+        val r = reader ?: return
+        if (capturing) return
+        capturing = true
+        shutter.isEnabled = false
+        overlay.flash()
+        try {
+            val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+            b.addTarget(r.surface)
+            previewSurface?.let { b.addTarget(it) }
+            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            b.set(CaptureRequest.FLASH_MODE, if (torchOn) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
+            b.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
+            b.set(CaptureRequest.JPEG_QUALITY, 92.toByte())
+            s.capture(b.build(), null, cameraHandler)
+        } catch (e: Exception) {
+            capturing = false
+            shutter.isEnabled = true
+            toast("Couldn't take the picture. Try again.")
+        }
+    }
+
+    private fun saveImage(r: ImageReader) {
+        val img = r.acquireNextImage() ?: return
+        val f = File(sessionDir, "page_%03d.jpg".format(++counter))
+        try {
+            val buf = img.planes[0].buffer
+            val bytes = ByteArray(buf.remaining())
+            buf.get(bytes)
+            f.writeBytes(bytes)
+        } catch (e: Exception) {
+            Ui.main.post { toast("Couldn't save the picture.") }
+            return
+        } finally {
+            img.close()
+        }
+        Ui.main.post {
+            shots.add(f)
+            capturing = false
+            shutter.isEnabled = true
+            updateDone()
+        }
+    }
+
+    private fun updateDone() {
+        doneBtn.text = if (shots.isEmpty()) "Done" else "Done (${shots.size})"
+        doneBtn.isEnabled = shots.isNotEmpty()
+        doneBtn.alpha = if (shots.isEmpty()) 0.5f else 1f
+        if (shots.isNotEmpty()) hint.text = "Page ${shots.size} saved. Take the next one, or tap Done."
+    }
+
+    private fun finishScanning() {
+        if (shots.isEmpty()) return
+        ReviewActivity.start(this, shots.toList(), target)
+        finish()
+    }
+
+    // ---------- Photos from the gallery ----------
+
+    private fun pickPhotos() {
+        startActivityForResult(Imports.pickIntent(imagesOnly = true), Imports.REQ_PICK)
+    }
+
+    @Deprecated("Framework API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != Imports.REQ_PICK || resultCode != RESULT_OK) return
+        val uris = Imports.urisFrom(data)
+        busy("Bringing photos in…", { Imports.copyIn(this, uris) }) { r ->
+            val inc = r.getOrNull() ?: return@busy
+            if (inc.images.isEmpty()) { toast("No photos were chosen."); return@busy }
+            ReviewActivity.start(this, shots + inc.images, target)
+            finish()
+        }
+    }
+
+    // ---------- Live page outline ----------
+
+    private fun sampleForOutline() {
+        if (!texture.isAvailable || detecting.get() || device == null) return
+        val w = texture.width
+        val h = texture.height
+        if (w <= 0 || h <= 0) return
+        val sw = 240
+        val sh = (240L * h / w).toInt()
+        val bmp: Bitmap = texture.getBitmap(sw, sh) ?: return
+        detecting.set(true)
+        detectExec.execute {
+            try {
+                val px = IntArray(sw * sh)
+                bmp.getPixels(px, 0, sw, 0, 0, sw, sh)
+                bmp.recycle()
+                val q = EdgeDetector.detect(GrayImage.fromArgb(px, sw, sh))
+                Ui.main.post { overlay.show(q?.scaled(1.0 / sw)) }
+            } catch (_: Throwable) {
+            } finally {
+                detecting.set(false)
+            }
+        }
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        if (cameraHandler != null && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera()
+    }
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture) = true
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+
+    /** Draws the page outline over the preview, in coordinates scaled 0..1 by width. */
+    private class PageOutline(ctx: Context) : View(ctx) {
+        private var quad: Quad? = null
+        private var flashAlpha = 0
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = ctx.dp(3).toFloat(); color = Ui.ACCENT
+        }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x331E8C7E }
+        private val white = Paint().apply { color = Color.WHITE }
+
+        fun show(q: Quad?) { quad = q; invalidate() }
+
+        fun flash() {
+            flashAlpha = 180
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val q = quad
+            if (q != null) {
+                val s = width.toFloat()
+                val p = Path()
+                p.moveTo((q.tl.x * s).toFloat(), (q.tl.y * s).toFloat())
+                p.lineTo((q.tr.x * s).toFloat(), (q.tr.y * s).toFloat())
+                p.lineTo((q.br.x * s).toFloat(), (q.br.y * s).toFloat())
+                p.lineTo((q.bl.x * s).toFloat(), (q.bl.y * s).toFloat())
+                p.close()
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, stroke)
+            }
+            if (flashAlpha > 0) {
+                white.alpha = flashAlpha
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), white)
+                flashAlpha -= 45
+                postInvalidateOnAnimation()
+            }
+        }
+    }
+}

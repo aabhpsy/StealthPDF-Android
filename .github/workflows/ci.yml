@@ -1,0 +1,71 @@
+name: CI
+
+# Builds the test APK and runs the engine tests on pull requests and pushes to main.
+# Docs-only changes are skipped to save minutes.
+on:
+  pull_request:
+    branches: [ main ]
+    paths-ignore: [ '**.md', 'fastlane/**', 'LICENSE', '.github/workflows/release.yml' ]
+  push:
+    branches: [ main ]
+    paths-ignore: [ '**.md', 'fastlane/**', 'LICENSE', '.github/workflows/release.yml' ]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      # This repository uses SHA-256 commit ids, which actions/checkout doesn't handle yet,
+      # so a plain git clone fetches the branch (git detects the format by itself).
+      - name: Check out
+        env:
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REF: ${{ github.ref }}
+          WANT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git clone --depth 1 "https://github.com/$REPO.git" .
+          # Pull requests (forks too) build their own head; pushes build the pushed ref.
+          if [ -n "$PR_NUMBER" ]; then SRC="refs/pull/$PR_NUMBER/head"; else SRC="$REF"; fi
+          git fetch --depth 1 origin "$SRC"
+          git checkout --detach FETCH_HEAD
+          GOT="$(git rev-parse HEAD)"
+          if [ "$GOT" != "$WANT" ]; then echo "::error::Checked out $GOT, expected $WANT"; exit 1; fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Engine tests and test APK
+        run: ./gradlew --no-daemon :core:test :app:assembleDebug
+
+      - name: APK size
+        run: |
+          ls -l app/build/outputs/apk/debug/*.apk | awk '{printf "Test APK size %.1f MB\n", $5/1048576}' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StealthPDF-test-apk
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-reports
+          path: core/build/reports/tests/
+          retention-days: 7

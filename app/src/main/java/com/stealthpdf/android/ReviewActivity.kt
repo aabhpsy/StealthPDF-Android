@@ -1,0 +1,304 @@
+package com.stealthpdf.android
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Bundle
+import android.view.Gravity
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import com.stealthpdf.core.Quad
+import com.stealthpdf.core.ScanFilter
+import java.io.File
+
+/**
+ * Review of freshly scanned pages: fix the corners, pick a look (color, gray, black and
+ * white), turn pages, drop bad shots, then save everything as one PDF.
+ */
+class ReviewActivity : Activity() {
+
+    private class PageState(val photo: File) {
+        var quad: Quad? = null
+        var rotation = 0
+        var filter = ScanFilter.AUTO_COLOR
+    }
+
+    private val pages = ArrayList<PageState>()
+    private var index = 0
+    private var target: File? = null
+    private var preview: Bitmap? = null
+    private var showResult = false
+    private var lastFilter = ScanFilter.AUTO_COLOR
+    private var loadToken = 0
+
+    private lateinit var crop: CropView
+    private lateinit var result: ImageView
+    private lateinit var spinner: ProgressBar
+    private lateinit var modeBtn: Button
+    private lateinit var counter: TextView
+    private val filterButtons = HashMap<ScanFilter, Button>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val paths = intent.getStringArrayExtra(EXTRA_IMAGES) ?: emptyArray()
+        target = intent.getStringExtra(EXTRA_TARGET)?.let { File(it) }?.takeIf { it.exists() }
+        for (p in paths) File(p).takeIf { it.exists() }?.let { pages.add(PageState(it)) }
+        if (pages.isEmpty()) { finish(); return }
+        savedInstanceState?.let { restore(it) }
+
+        actionBar?.setDisplayHomeAsUpEnabled(true)
+        val root = vbox { setBackgroundColor(0xFF111416.toInt()) }
+
+        val stage = FrameLayout(this)
+        crop = CropView(this).apply { onChanged = { q -> pages[index].quad = q } }
+        result = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(dp(16), dp(16), dp(16), dp(16)); visibility = View.GONE }
+        spinner = ProgressBar(this).apply { visibility = View.GONE }
+        stage.addView(crop, FrameLayout.LayoutParams(-1, -1))
+        stage.addView(result, FrameLayout.LayoutParams(-1, -1))
+        stage.addView(spinner, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        root.addWeighted(stage)
+
+        // Filters.
+        val filters = hbox(6) {
+            for (f in ScanFilter.values()) {
+                val b = darkPill(f.label) { setFilter(f) }
+                filterButtons[f] = b
+                addWrap(b, 3)
+            }
+        }
+        root.addFill(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(filters) })
+
+        // Page tools.
+        val tools = hbox(6) {
+            addWeighted(darkPill("‹") { go(index - 1) }, 0.6f, 3)
+            modeBtn = darkPill("Show result") { toggleMode() }
+            addWeighted(modeBtn, 1.4f, 3)
+            addWeighted(darkPill("Turn") { turn() }, 1f, 3)
+            addWeighted(darkPill("›") { go(index + 1) }, 0.6f, 3)
+        }
+        root.addFill(tools)
+
+        val bottom = hbox(10) {
+            counter = label("", 14f, color = Color.WHITE)
+            addWeighted(counter)
+            addWrap(pill(if (target != null) "Add to PDF" else "Save PDF", filled = true) { save() })
+        }
+        root.addFill(bottom)
+        setContentView(root)
+        go(index)
+    }
+
+    private fun darkPill(text: String, onClick: (View) -> Unit) = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        textSize = 14f
+        setTextColor(Color.WHITE)
+        stateListAnimator = null
+        background = roundRect(0xFF2A3033.toInt(), dp(20).toFloat())
+        minHeight = dp(40); minimumHeight = dp(40)
+        setPadding(dp(14), 0, dp(14), 0)
+        setOnClickListener(onClick)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("index", index)
+        outState.putBoolean("result", showResult)
+        pages.forEachIndexed { i, p ->
+            outState.putInt("rot$i", p.rotation)
+            outState.putString("filter$i", p.filter.name)
+            p.quad?.let { q -> outState.putDoubleArray("quad$i", q.corners.flatMap { listOf(it.x, it.y) }.toDoubleArray()) }
+        }
+        outState.putStringArray("photos", pages.map { it.photo.path }.toTypedArray())
+    }
+
+    private fun restore(b: Bundle) {
+        val photos = b.getStringArray("photos")
+        if (photos != null) { pages.clear(); photos.forEach { pages.add(PageState(File(it))) } }
+        index = b.getInt("index").coerceIn(0, pages.size - 1)
+        showResult = b.getBoolean("result")
+        pages.forEachIndexed { i, p ->
+            p.rotation = b.getInt("rot$i")
+            p.filter = runCatching { ScanFilter.valueOf(b.getString("filter$i")!!) }.getOrDefault(ScanFilter.AUTO_COLOR)
+            b.getDoubleArray("quad$i")?.let { a ->
+                p.quad = Quad(
+                    com.stealthpdf.core.Pt(a[0], a[1]), com.stealthpdf.core.Pt(a[2], a[3]),
+                    com.stealthpdf.core.Pt(a[4], a[5]), com.stealthpdf.core.Pt(a[6], a[7])
+                )
+            }
+        }
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menu.add(0, 1, 0, "Use whole photo")
+        menu.add(0, 2, 0, "Find edges again")
+        menu.add(0, 3, 0, "Remove this page")
+        menu.add(0, 4, 0, "Same look for all pages")
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        when (item.itemId) {
+            android.R.id.home -> confirmLeave()
+            1 -> { val q = Quad.fullImage(1, 1, 0.0); pages[index].quad = q; crop.quad = q; refreshResult() }
+            2 -> { pages[index].quad = null; go(index) }
+            3 -> removePage()
+            4 -> { val f = pages[index].filter; pages.forEach { it.filter = f }; toast("All pages now use ${f.label}.") }
+        }
+        return true
+    }
+
+    @Deprecated("Framework API")
+    override fun onBackPressed() = confirmLeave()
+
+    private fun confirmLeave() {
+        confirm("Leave without saving?", "The pages you scanned will be discarded.", "Discard") { finish() }
+    }
+
+    private fun removePage() {
+        if (pages.size == 1) { confirmLeave(); return }
+        pages.removeAt(index)
+        go(index.coerceAtMost(pages.size - 1))
+    }
+
+    private fun go(i: Int) {
+        if (i !in pages.indices) return
+        index = i
+        val token = ++loadToken
+        val p = pages[i]
+        counter.text = "Page ${i + 1} of ${pages.size}"
+        actionBar?.title = if (pages.size > 1) "Check pages" else "Check page"
+        highlightFilter(p.filter)
+        spinner.visibility = View.VISIBLE
+        background({
+            val bmp = ScanProcessor.decodeUpright(p.photo, ScanProcessor.PREVIEW_MAX)
+            val q = p.quad ?: ScanProcessor.detect(bmp)
+            Pair(bmp, q)
+        }) { r ->
+            if (token != loadToken) { r.getOrNull()?.first?.recycle(); return@background }
+            spinner.visibility = View.GONE
+            r.onSuccess { (bmp, q) ->
+                val old = preview
+                preview = bmp
+                p.quad = q
+                crop.bitmap = bmp
+                crop.quad = q
+                // The old preview isn't recycled here: a result render may still be reading it.
+                applyMode()
+            }.onFailure { info("Couldn't open this picture", it.friendly()) }
+        }
+    }
+
+    private fun setFilter(f: ScanFilter) {
+        pages[index].filter = f
+        lastFilter = f
+        // New pages pick up the last look chosen, like a scanner app.
+        for (j in index + 1 until pages.size) if (pages[j].quad == null) pages[j].filter = f
+        highlightFilter(f)
+        if (!showResult) { showResult = true }
+        applyMode()
+    }
+
+    private fun highlightFilter(f: ScanFilter) {
+        for ((k, b) in filterButtons) {
+            b.background = roundRect(if (k == f) Ui.ACCENT else 0xFF2A3033.toInt(), dp(20).toFloat())
+        }
+    }
+
+    private fun toggleMode() { showResult = !showResult; applyMode() }
+
+    private fun turn() {
+        pages[index].rotation = (pages[index].rotation + 90) % 360
+        showResult = true
+        applyMode()
+    }
+
+    private fun applyMode() {
+        modeBtn.text = if (showResult) "Edit corners" else "Show result"
+        crop.visibility = if (showResult) View.GONE else View.VISIBLE
+        result.visibility = if (showResult) View.VISIBLE else View.GONE
+        if (showResult) refreshResult()
+    }
+
+    private fun refreshResult() {
+        if (!showResult) return
+        val src = preview ?: return
+        val p = pages[index]
+        val q = p.quad ?: return
+        val token = ++loadToken
+        spinner.visibility = View.VISIBLE
+        background({ ScanProcessor.render(src, q, p.rotation, p.filter, 1400) }) { r ->
+            if (token != loadToken) { r.getOrNull()?.recycle(); return@background }
+            spinner.visibility = View.GONE
+            r.onSuccess { bmp ->
+                val old = result.tag as? Bitmap
+                result.setImageBitmap(bmp)
+                result.tag = bmp
+                old?.recycle()
+            }.onFailure { toast(it.friendly()) }
+        }
+    }
+
+    private fun save() {
+        val t = target
+        if (t != null) { writePdf(null) ; return }
+        ask("Name your PDF", DocStore.scanName(), ok = "Save") { name -> writePdf(name) }
+    }
+
+    private fun writePdf(name: String?) {
+        val snapshot = pages.map { Triple(it.photo, it.rotation, it.filter) to it.quad }
+        val dir = File(DocStore.tmpDir(this), "final_" + System.currentTimeMillis()).apply { mkdirs() }
+        busy("Making your PDF…", {
+            val finished = snapshot.mapIndexed { i, (info, q) ->
+                val quad = q ?: run {
+                    val b = ScanProcessor.decodeUpright(info.first, ScanProcessor.PREVIEW_MAX)
+                    try { ScanProcessor.detect(b) } finally { b.recycle() }
+                }
+                ScanProcessor.finishPage(info.first, quad, info.second, info.third, dir, i)
+            }
+            val out = target?.also { PdfOps.appendImages(it, finished) }
+                ?: DocStore.newFile(this, name ?: DocStore.scanName()).also { PdfOps.imagesToPdf(finished, it) }
+            dir.deleteRecursively()
+            out
+        }) { r ->
+            r.onSuccess { out ->
+                // The photos are no longer needed once the PDF exists.
+                pages.forEach { it.photo.delete() }
+                if (target == null) DocumentActivity.open(this, out)
+                finish()
+            }.onFailure {
+                dir.deleteRecursively()
+                info("Couldn't make the PDF", it.friendly())
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        if (::result.isInitialized) (result.tag as? Bitmap)?.recycle()
+        if (::crop.isInitialized) crop.bitmap = null
+        preview = null
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_IMAGES = "images"
+        const val EXTRA_TARGET = "target"
+
+        fun start(a: Activity, images: List<File>, target: String?) {
+            a.startActivity(
+                Intent(a, ReviewActivity::class.java)
+                    .putExtra(EXTRA_IMAGES, images.map { it.path }.toTypedArray())
+                    .putExtra(EXTRA_TARGET, target)
+            )
+        }
+    }
+}
