@@ -4,7 +4,7 @@ plugins {
 }
 
 // Release signing comes from environment variables set by the release workflow
-// (GitHub secrets). Nothing secret lives in this repository.
+// (GitHub secrets). No signing key lives in this repository.
 val releaseStore = System.getenv("STEALTHPDF_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() }
 
 android {
@@ -20,14 +20,8 @@ android {
     }
 
     signingConfigs {
-        // A shared, public test key so each test APK installs over the last one.
-        // It is not a secret and is never used for releases.
-        getByName("debug") {
-            storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
+        // Test builds use the build machine's own throwaway debug key (made fresh on each
+        // CI run), so nobody can sign an "update" for an installed test build.
         if (releaseStore != null) {
             create("release") {
                 storeFile = releaseStore
@@ -46,7 +40,9 @@ android {
             if (releaseStore != null) signingConfig = signingConfigs.getByName("release")
         }
         getByName("debug") {
-            signingConfig = signingConfigs.getByName("debug")
+            // Test builds install beside the real app and never share its data.
+            applicationIdSuffix = ".test"
+            versionNameSuffix = "-test"
         }
     }
 
@@ -74,8 +70,8 @@ android {
     }
 
     lint {
-        abortOnError = false
-        checkReleaseBuilds = false
+        abortOnError = true
+        checkReleaseBuilds = true
     }
 }
 
@@ -88,4 +84,11 @@ kotlin {
 dependencies {
     implementation(project(":core"))
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    constraints {
+        // PdfBox-Android 2.0.27.0 asks for Bouncy Castle 1.72, which has known security fixes
+        // missing. Its encryption code works unchanged with current releases.
+        for (bc in listOf("bcprov", "bcpkix", "bcutil")) {
+            implementation("org.bouncycastle:$bc-jdk15to18:1.87") { because("security fixes since 1.72") }
+        }
+    }
 }

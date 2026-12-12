@@ -75,11 +75,23 @@ class PdfPages(val file: File) : Closeable {
         /** PDFium isn't safe to use from two threads at once, even on different files. */
         val LOCK = Any()
 
+        /** Previews are named after the file, so they can be found and removed with it. */
+        fun thumbPrefix(file: File): String {
+            val h = java.security.MessageDigest.getInstance("SHA-256").digest(file.name.toByteArray(Charsets.UTF_8))
+            return "t" + h.take(12).joinToString("") { "%02x".format(it) } + "_"
+        }
+
+        fun forgetThumbnails(file: File, cacheDir: File) {
+            File(cacheDir, "thumbs").listFiles()?.forEach { if (it.name.startsWith(thumbPrefix(file))) it.delete() }
+        }
+
         /** A small picture of page 1 for the library list, cached on disk by file and date. */
         fun thumbnail(file: File, cacheDir: File, widthPx: Int): Bitmap? {
             val dir = File(cacheDir, "thumbs").apply { mkdirs() }
-            val key = File(dir, "${file.name.hashCode()}_${file.lastModified()}_${file.length()}_$widthPx.png")
+            val key = File(dir, "${thumbPrefix(file)}${file.lastModified()}_${file.length()}_$widthPx.png")
             if (key.exists()) android.graphics.BitmapFactory.decodeFile(key.path)?.let { return it }
+            // The file changed since its last preview: drop the old pictures.
+            dir.listFiles()?.forEach { if (it.name.startsWith(thumbPrefix(file)) && it != key) it.delete() }
             return try {
                 PdfPages(file).use { p ->
                     if (p.count == 0) return null

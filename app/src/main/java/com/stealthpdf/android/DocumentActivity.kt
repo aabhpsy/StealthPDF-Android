@@ -324,6 +324,7 @@ class DocumentActivity : Activity() {
         val uris = Imports.urisFrom(data)
         busy("Bringing files in…", { Imports.copyIn(this, uris) }) { r ->
             val inc = r.getOrNull() ?: return@busy
+            inc.leftOutNote()?.let { toast(it) }
             if (pendingAction == 1 && inc.images.isNotEmpty()) {
                 ReviewActivity.start(this, inc.images, file.path)
             } else if (pendingAction == 2 && inc.pdfs.isNotEmpty()) {

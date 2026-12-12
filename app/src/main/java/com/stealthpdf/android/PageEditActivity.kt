@@ -89,6 +89,8 @@ class PageEditActivity : Activity() {
     override fun onDestroy() {
         pdf?.close()
         sigCache.values.forEach { it.recycle() }
+        // Placed signatures are private copies; once the page is saved or dropped they go.
+        if (isFinishing) marks.filterIsInstance<EditMark.Sig>().forEach { runCatching { it.file.delete() } }
         super.onDestroy()
     }
 
@@ -212,7 +214,7 @@ class PageEditActivity : Activity() {
                 }
                 canvasView.invalidate()
             }
-            is EditMark.Sig -> choose("Signature", listOf("Remove")) { marks.remove(m); selected = null; canvasView.invalidate() }
+            is EditMark.Sig -> choose("Signature", listOf("Remove")) { marks.remove(m); runCatching { m.file.delete() }; selected = null; canvasView.invalidate() }
         }
     }
 
@@ -244,6 +246,8 @@ class PageEditActivity : Activity() {
         val vals = HashMap(values)
         busy("Saving…", { PdfOps.applyFillSign(file, out, vals, lock) }) { r ->
             r.onSuccess { problems ->
+                // The signatures are in the PDF now, so their working copies can go.
+                marks.filterIsInstance<EditMark.Sig>().forEach { runCatching { it.file.delete() } }
                 values.clear(); marks.clear()
                 if (problems.isEmpty()) { toast("Saved."); finish() }
                 else AlertDialog.Builder(this).setTitle("Saved, with a note").setMessage(problems.distinct().joinToString("\n\n"))

@@ -27,14 +27,40 @@ class AboutActivity : Activity() {
                     "Everything happens on this phone. The app has no internet access, no ads, no tracking and no watermark. " +
                     "Your files stay in the app until you share or save them somewhere.\n\n" +
                     "StealthPDF is free and open source under the GNU GPL version 3. " +
-                    "It uses PdfBox-Android (Apache License 2.0) and Bouncy Castle (MIT-style license).",
+                    "It uses PdfBox-Android (Apache License 2.0) and Bouncy Castle (MIT-style license). Their full texts are under Licenses.",
                 15f
             ).apply { setPadding(0, dp(20), 0, dp(20)) })
             addFill(pill("Website") { open("https://stealthpdf.com") }, 4)
             addFill(pill("Source code") { open("https://github.com/aabhpsy/StealthPDF-Android") }, 4)
-            addFill(pill("License") { open("https://www.gnu.org/licenses/gpl-3.0.html") }, 4)
+            addFill(pill("Licenses") { licenses() }, 4)
         }
         setContentView(ScrollView(this).apply { setBackgroundColor(Ui.surface(context)); addView(box) })
+    }
+
+    /** The full license and notice texts, bundled in the app so they work offline. */
+    private fun licenses() {
+        val docs = listOf(
+            "StealthPDF (GNU GPL v3)" to "GPL-3.0.txt",
+            "PdfBox-Android (Apache License 2.0)" to "PdfBox-Android-LICENSE.txt",
+            "PdfBox notice" to "PdfBox-NOTICE.txt",
+            "Bouncy Castle License" to "BouncyCastle-LICENSE.txt",
+        )
+        choose("Licenses", docs.map { it.first }) { which ->
+            val (title, name) = docs[which]
+            val text = runCatching { assets.open("licenses/$name").bufferedReader().use { it.readText() } }
+                .getOrElse { "Couldn't open this license text." }
+            val body = android.widget.TextView(this).apply {
+                setText(text)
+                textSize = 12f
+                typeface = android.graphics.Typeface.MONOSPACE
+                setTextColor(Ui.text(context))
+                setTextIsSelectable(true)
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+            }
+            android.app.AlertDialog.Builder(this).setTitle(title)
+                .setView(ScrollView(this).apply { addView(body) })
+                .setPositiveButton("Close", null).show()
+        }
     }
 
     private fun open(url: String) {

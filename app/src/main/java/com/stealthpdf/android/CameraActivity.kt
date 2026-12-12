@@ -421,6 +421,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         val uris = Imports.urisFrom(data)
         busy("Bringing photos in…", { Imports.copyIn(this, uris) }) { r ->
             val inc = r.getOrNull() ?: return@busy
+            inc.leftOutNote()?.let { toast(it) }
             if (inc.images.isEmpty()) { toast("No photos were chosen."); return@busy }
             ReviewActivity.start(this, shots + inc.images, target)
             finish()
