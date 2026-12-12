@@ -5,6 +5,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.InputStream
+import com.stealthpdf.core.FileNames
+import com.stealthpdf.core.copyLimited
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -31,12 +33,7 @@ object DocStore {
     }
 
     /** Removes characters that file systems reject and trims the length. */
-    fun cleanName(name: String): String {
-        var n = name.trim().removeSuffix(".pdf").removeSuffix(".PDF")
-        n = n.replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F]"), " ").replace(Regex("\\s+"), " ").trim()
-        if (n.isEmpty() || n == "." || n == "..") n = "Document"
-        return n.take(80)
-    }
+    fun cleanName(name: String): String = FileNames.clean(name)
 
     /** A file in the library that doesn't exist yet: "Name", "Name (2)", ... */
     fun newFile(ctx: Context, baseName: String): File {
@@ -52,7 +49,9 @@ object DocStore {
     fun rename(ctx: Context, file: File, newName: String): File? {
         val target = File(dir(ctx), cleanName(newName) + ".pdf")
         if (target.exists() && target != file) return null
-        return if (file.renameTo(target)) target else null
+        if (!file.renameTo(target)) return null
+        if (target != file) forgetCaches(ctx, file)
+        return target
     }
 
     /** Writes into a temporary file first and swaps it in, so a failure never leaves half a PDF. */
@@ -76,8 +75,43 @@ object DocStore {
         }
     }.getOrNull()
 
-    fun copyIn(input: InputStream, target: File) {
-        input.use { i -> target.outputStream().use { o -> i.copyTo(o) } }
+    fun size(ctx: Context, uri: Uri): Long? = runCatching {
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+        }
+    }.getOrNull()
+
+    /** Copies at most [maxBytes]; past that it stops with [com.stealthpdf.core.TooLargeException]. */
+    fun copyIn(input: InputStream, target: File, maxBytes: Long): Long =
+        input.use { i -> target.outputStream().use { o -> copyLimited(i, o, maxBytes) } }
+
+    /** Forgets everything cached about a library file: its preview pictures and any shared copy. */
+    fun forgetCaches(ctx: Context, file: File) {
+        PdfPages.forgetThumbnails(file, ctx.cacheDir)
+        runCatching { File(ShareProvider.shareDir(ctx), file.name).delete() }
+    }
+
+    /**
+     * Startup sweep. Removes cache files that no longer belong to anything: previews of deleted
+     * PDFs, shared copies once the receiving app has had time to read them, placed-signature
+     * copies (a new process can't still be editing), and work files older than a day.
+     */
+    fun sweepCaches(ctx: Context) {
+        val now = System.currentTimeMillis()
+        runCatching {
+            tmpDir(ctx).listFiles()?.forEach {
+                if (it.name.startsWith("placed_sig_") || now - it.lastModified() > 86_400_000L) it.deleteRecursively()
+            }
+        }
+        runCatching {
+            ShareProvider.shareDir(ctx).listFiles()?.forEach { if (now - it.lastModified() > 15 * 60_000L) it.deleteRecursively() }
+        }
+        runCatching {
+            val live = list(ctx, Sort.NAME).map { PdfPages.thumbPrefix(it) }.toSet()
+            File(ctx.cacheDir, "thumbs").listFiles()?.forEach { t ->
+                if (live.none { t.name.startsWith(it) }) t.delete()
+            }
+        }
     }
 
     fun isPdf(file: File): Boolean = runCatching {

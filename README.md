@@ -27,9 +27,14 @@ Everything stays on the phone. The only permission is the camera, for scanning.
 Test builds come from the CI workflow (the `StealthPDF-test-apk` artifact on each run).
 Signed releases will appear on the [Releases](../../releases) page.
 
-Test builds are signed with a public test key (`app/debug.keystore`) so each one installs over
-the last. Anyone could sign an app with that key, so only install test APKs from this
-repository's own workflow runs. Releases use a separate private key.
+Test builds show up as "StealthPDF Test" and install beside the real app, so they never touch
+its files. Each CI run signs its test APK with a fresh throwaway key, so to try a newer test
+build, uninstall the older one first. Test builds are debuggable, so use a signed release for
+real documents. Releases use a separate private key kept in GitHub secrets.
+
+Third-party licenses are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and
+included in the app under About > Licenses. A security and privacy review is in
+[SECURITY-REVIEW.md](SECURITY-REVIEW.md).
 
 ## Building
 

@@ -23,6 +23,34 @@ The review did find several issues that should be fixed before wider distributio
 | 6 | Low | Gradle wrapper JAR is from 8.14.x while properties pin 8.11.1; no checksum; actions not SHA-pinned |
 | 7 | Low | Lint is disabled and CI tests only the `core` engine, not the app |
 
+## Status of the findings
+
+All seven findings were addressed in the same pull request as this report:
+
+1. **Test key:** `app/debug.keystore` is removed. Test builds use the build machine's throwaway debug
+   key (fresh on every CI run), install as a separate app (`com.stealthpdf.android.test`, shown as
+   "StealthPDF Test") and never share data with the real app. The README says to use signed releases
+   for real documents.
+2. **Cache retention:** deleting or renaming a PDF removes its previews and any shared copy; placed
+   signature copies are deleted once the page is saved, the signature is removed or the editor is
+   closed; a startup sweep clears orphaned previews, shared copies older than 15 minutes, placed
+   signatures and day-old work files. The delete message now mentions previews.
+3. **Bouncy Castle:** pinned to 1.87 (bcprov, bcpkix, bcutil) through a dependency constraint.
+   PdfBox-Android's encryption paths (AES-128 and AES-256 with a password, and permission-only PDFs)
+   were checked against 1.87 before the change, and every Bouncy Castle class it uses exists in 1.87.
+4. **Licenses:** full GPL v3, Apache 2.0 (with the PDFBox third-party texts), PDFBox NOTICE and
+   Bouncy Castle texts ship in `assets/licenses/` and open from About > Licenses.
+   `THIRD-PARTY-NOTICES.md` lists them.
+5. **Import limits:** at most 200 items, 300 MB per file and 1 GB per share or pick, with 50 MB of
+   free space kept. Copies stop at the limit whatever size the sender claims, and the user is told
+   what was skipped.
+6. **Gradle and Actions:** the wrapper now verifies the Gradle 8.11.1 download with
+   `distributionSha256Sum`; the wrapper JAR is validated by `setup-gradle`; all actions are pinned to
+   commit SHAs; Dependabot checks Gradle and Actions monthly.
+7. **Checks:** lint now fails the build (`lintDebug` in CI, lint-vital on release builds); CI fails if
+   the APK ever asks for any permission besides the camera; new `core` tests cover the import cap,
+   file-name cleaning and the share folder's path check.
+
 ## What was checked for telemetry
 
 - `AndroidManifest.xml` requests only `android.permission.CAMERA`; there is no `INTERNET`,

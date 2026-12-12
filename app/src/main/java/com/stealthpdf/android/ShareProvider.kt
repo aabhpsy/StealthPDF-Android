@@ -9,6 +9,7 @@ import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import com.stealthpdf.core.FileNames
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -23,9 +24,8 @@ class ShareProvider : ContentProvider() {
     private fun fileFor(uri: Uri): File {
         val ctx = context ?: throw FileNotFoundException()
         val name = uri.lastPathSegment ?: throw FileNotFoundException()
-        val dir = shareDir(ctx).canonicalFile
-        val f = File(dir, name).canonicalFile
-        if (f.parentFile != dir || !f.isFile) throw FileNotFoundException()
+        val f = FileNames.childOf(shareDir(ctx), name) ?: throw FileNotFoundException()
+        if (!f.isFile) throw FileNotFoundException()
         return f
     }
 

@@ -150,8 +150,8 @@ class MainActivity : Activity() {
                 }
                 4 -> compressDialog(this, f) { refresh() }
                 5 -> busy("Copying…", { val t = DocStore.newFile(this, f.nameWithoutExtension + " copy"); f.copyTo(t); t }) { refresh() }
-                6 -> confirm("Delete \"${f.nameWithoutExtension}\"?", "This removes it from StealthPDF. Copies you shared or saved elsewhere stay.", "Delete") {
-                    f.delete(); refresh()
+                6 -> confirm("Delete \"${f.nameWithoutExtension}\"?", "This removes it and its previews from StealthPDF. Copies you shared or saved elsewhere stay.", "Delete") {
+                    f.delete(); DocStore.forgetCaches(this, f); refresh()
                 }
             }
         }
@@ -226,7 +226,7 @@ class MainActivity : Activity() {
     private fun importUris(uris: List<Uri>) {
         busy("Bringing files in…", { Imports.copyIn(this, uris) }) { r ->
             val inc = r.getOrElse { info("Couldn't import", it.friendly()); return@busy }
-            if (inc.skipped > 0) toast("${inc.skipped} item(s) weren't PDFs or photos and were skipped.")
+            inc.leftOutNote()?.let { toast(it) }
             val imported = ArrayList<File>()
             importPdfs(inc.pdfs.toMutableList(), imported) {
                 refresh()

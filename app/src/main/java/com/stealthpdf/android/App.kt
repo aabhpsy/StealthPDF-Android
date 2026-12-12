@@ -7,7 +7,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         PDFBoxResourceLoader.init(applicationContext)
-        // Clear leftovers from an earlier run that was closed mid-way.
-        runCatching { DocStore.tmpDir(this).listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 86_400_000L) it.deleteRecursively() } }
+        // Clear leftovers from earlier runs, off the main thread.
+        Thread({ DocStore.sweepCaches(this) }, "cache-sweep").apply { priority = Thread.MIN_PRIORITY }.start()
     }
 }
