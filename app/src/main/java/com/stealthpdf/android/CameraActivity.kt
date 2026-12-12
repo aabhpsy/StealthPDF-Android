@@ -68,6 +68,8 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
     private var capturing = false
     private var counter = 0
     private var opening = false
+    /** Bumped on every stop, so a camera that opens after a pause/resume is recognized as stale. */
+    private var generation = 0
     private var resumed = false
     private var cameraDenied = false
 
@@ -210,6 +212,8 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         runCatching { device?.close() }
         runCatching { reader?.close() }
         session = null; device = null; reader = null
+        generation++
+        opening = false
         cameraThread?.quitSafely()
         cameraThread = null
         cameraHandler = null
@@ -241,18 +245,28 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
                 setOnImageAvailableListener({ r -> saveImage(r) }, cameraHandler)
             }
             opening = true
+            val gen = generation
             // State callbacks run on the main thread so they still arrive after onPause.
             mgr.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    if (gen != generation) {
+                        // Opened for an earlier screen session that has since stopped.
+                        camera.close()
+                        if (resumed && device == null && !opening && texture.isAvailable && cameraHandler != null) openCamera()
+                        return
+                    }
                     opening = false
-                    if (!resumed || cameraHandler == null) { camera.close(); return }
+                    if (!resumed || cameraHandler == null || reader == null) { camera.close(); return }
                     device = camera; startPreview()
                 }
                 override fun onDisconnected(camera: CameraDevice) {
-                    opening = false; camera.close(); if (device === camera) device = null
+                    if (gen == generation) opening = false
+                    camera.close(); if (device === camera) device = null
                 }
                 override fun onError(camera: CameraDevice, error: Int) {
-                    opening = false; camera.close(); if (device === camera) device = null
+                    if (gen == generation) opening = false
+                    camera.close(); if (device === camera) device = null
+                    if (gen != generation) return
                     hint.text = "The camera is busy or unavailable. Close other camera apps and try again."
                 }
             }, Ui.main)

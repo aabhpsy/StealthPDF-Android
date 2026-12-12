@@ -28,12 +28,18 @@ jobs:
       # so a plain git clone fetches the branch (git detects the format by itself).
       - name: Check out
         env:
-          BRANCH: ${{ github.head_ref || github.ref_name }}
           REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REF: ${{ github.ref }}
           WANT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          git clone --depth 1 --branch "$BRANCH" "https://github.com/$REPO.git" .
-          echo "Building $(git rev-parse HEAD) (event commit $WANT)"
+          git clone --depth 1 "https://github.com/$REPO.git" .
+          # Pull requests (forks too) build their own head; pushes build the pushed ref.
+          if [ -n "$PR_NUMBER" ]; then SRC="refs/pull/$PR_NUMBER/head"; else SRC="$REF"; fi
+          git fetch --depth 1 origin "$SRC"
+          git checkout --detach FETCH_HEAD
+          GOT="$(git rev-parse HEAD)"
+          if [ "$GOT" != "$WANT" ]; then echo "::error::Checked out $GOT, expected $WANT"; exit 1; fi
 
       - uses: actions/setup-java@v4
         with:

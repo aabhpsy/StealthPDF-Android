@@ -23,6 +23,8 @@ permissions:
 
 jobs:
   release:
+    # Releases are made from main only, so the tag matches what was built.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
