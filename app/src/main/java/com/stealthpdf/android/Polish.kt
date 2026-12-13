@@ -150,6 +150,7 @@ fun View.fadeIn(ms: Long = 180) {
 
 /** A slow, small float for an illustration on an empty screen. */
 fun View.floatGently() {
+    if (getTag(R.id.float_gently) != null) return
     val anim = ObjectAnimator.ofFloat(this, View.TRANSLATION_Y, -context.dp(5).toFloat(), context.dp(5).toFloat()).apply {
         duration = 2600
         repeatMode = ValueAnimator.REVERSE
@@ -161,11 +162,13 @@ fun View.floatGently() {
         val show = isAttachedToWindow && isShown
         if (show && !anim.isStarted) anim.start() else if (!show && anim.isStarted) anim.cancel()
     }
+    setTag(R.id.float_gently, anim)
+    val onLayout = android.view.ViewTreeObserver.OnGlobalLayoutListener { sync() }
     addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(v: View) = sync()
-        override fun onViewDetachedFromWindow(v: View) { anim.cancel() }
+        override fun onViewAttachedToWindow(v: View) { viewTreeObserver.addOnGlobalLayoutListener(onLayout); sync() }
+        override fun onViewDetachedFromWindow(v: View) { viewTreeObserver.removeOnGlobalLayoutListener(onLayout); anim.cancel() }
     })
-    viewTreeObserver.addOnGlobalLayoutListener { sync() }
+    if (isAttachedToWindow) viewTreeObserver.addOnGlobalLayoutListener(onLayout)
     sync()
 }
 

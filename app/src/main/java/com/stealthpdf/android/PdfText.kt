@@ -3,6 +3,7 @@ package com.stealthpdf.android
 import com.tom_roush.pdfbox.contentstream.operator.Operator
 import com.tom_roush.pdfbox.cos.COSArray
 import com.tom_roush.pdfbox.cos.COSBase
+import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSFloat
 import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.cos.COSNumber
@@ -80,6 +81,8 @@ object PdfText {
         private var depth = 0
         private var count = -1
         private var topName = ""
+        /** The command that was cut short by the glyph limit, if any. */
+        var cutOp: Int? = null
 
         init { startPage = pageIndex + 1; endPage = pageIndex + 1 }
 
@@ -111,7 +114,7 @@ object PdfText {
         }
 
         override fun showGlyph(trm: Matrix, font: PDFont?, code: Int, unicode: String?, displacement: Vector) {
-            if (glyphs.size >= MAX_GLYPHS) return
+            if (glyphs.size >= MAX_GLYPHS) { if (cutOp == null) cutOp = count; return }
             val op = if (depth >= 1 && topName in SHOW_OPS) count else -1
             val mode = runCatching { graphicsState.textState.renderingMode }.getOrNull()
             val visible = mode != RenderingMode.NEITHER && mode != RenderingMode.NEITHER_CLIP
@@ -159,7 +162,11 @@ object PdfText {
         val page = doc.getPage(pageIndex)
         val s = Scan(page, pageIndex)
         s.getText(doc)
-        return Scanned(group(s.glyphs), s.shows)
+        // A line whose command was cut short would lose its unseen words, so it isn't offered.
+        val cut = s.cutOp
+        return Scanned(group(s.glyphs).filter { cut == null || cut !in it.ops }.mapIndexed { i, r ->
+            Run(i, r.text, r.box, r.baseX, r.baseY, r.size, r.rgb, r.fontLabel, r.cover, r.ops, r.font, r.origin, r.dir, r.up)
+        }, s.shows)
     }
 
     /** The page's editable lines. Lines the app can't place reliably are left out. */
@@ -279,7 +286,7 @@ object PdfText {
         return drawn
     }
 
-    private val DROP = Any()
+    private val WORD_KEYS = listOf("ActualText", "Alt", "E").map { COSName.getPDFName(it) }
 
     private fun sameBox(a: FloatArray, b: FloatArray) = (0..3).all { abs(a[it] - b[it]) < 1f }
 
@@ -298,7 +305,12 @@ object PdfText {
             count++
             val show = shows[count]
             when (t.name) {
-                "BDC" -> { out.addAll(pending); out.add(t); pending.clear(); open.add(out.size - 1); continue }
+                "BDC" -> {
+                    // Only the usual "/Tag props BDC" form is touched later.
+                    val usual = pending.size == 2 && pending[0] is COSName
+                    out.addAll(pending); out.add(t); pending.clear()
+                    open.add(if (usual) out.size - 1 else -1); continue
+                }
                 "BMC" -> open.add(-1)
                 "EMC" -> if (open.isNotEmpty()) open.removeAt(open.size - 1)
             }
@@ -321,11 +333,19 @@ object PdfText {
             pending.clear()
         }
         out.addAll(pending)
-        // A stripped "/Tag props BDC" becomes "/Tag BMC": same section, no stored words.
+        // The section stays (layers and tags keep working); only its stored copy of the words goes.
         for (i in strip) {
-            if (i >= 2 && out[i - 2] is COSName) { out[i - 1] = DROP; out[i] = Operator.getOperator("BMC") }
+            if ((out[i - 2] as COSName) == COSName.getPDFName("OC")) continue
+            val props = when (val p = out[i - 1]) {
+                is COSDictionary -> p
+                is COSName -> runCatching { page.resources?.getProperties(p)?.cosObject }.getOrNull()
+                else -> null
+            } ?: continue
+            if (WORD_KEYS.none { props.containsKey(it) }) continue
+            val copy = COSDictionary(props)
+            WORD_KEYS.forEach { copy.removeItem(it) }
+            out[i - 1] = copy
         }
-        out.removeAll { it === DROP }
         val stream = PDStream(doc)
         stream.createOutputStream(COSName.FLATE_DECODE).use { ContentStreamWriter(it).writeTokens(out) }
         page.setContents(stream)
