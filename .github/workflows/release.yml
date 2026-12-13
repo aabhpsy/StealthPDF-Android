@@ -50,15 +50,6 @@ jobs:
         with:
           cache-read-only: true
 
-      - name: Restore signing key
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          if [ -z "$KEYSTORE_B64" ]; then echo "::error::Signing secrets are not set. See the top of this workflow."; exit 1; fi
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-
-      # The offline OCR engine (Tesseract) is built from pinned sources once and cached;
-      # later runs reuse it until tools/ocr/build.sh changes.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: ocr-cache
         with:
@@ -76,6 +67,15 @@ jobs:
           if [ -n "$NEED" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install $NEED >/dev/null; fi
           ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION" tools/ocr/build.sh
 
+      - name: Restore signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo "::error::Signing secrets are not set. See the top of this workflow."; exit 1; fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+
+      # The offline OCR engine (Tesseract) is built from pinned sources once and cached;
+      # later runs reuse it until tools/ocr/build.sh changes.
       - name: Build release APK and Play bundle
         env:
           STEALTHPDF_KEYSTORE: ${{ runner.temp }}/release.keystore
