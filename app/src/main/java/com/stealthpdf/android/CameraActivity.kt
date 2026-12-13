@@ -99,10 +99,13 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         single = intent.getBooleanExtra(EXTRA_SINGLE, false)
         // A one-off signature photo isn't a scan, so it never shows up as an unsaved draft.
         val prefix = if (single) "photo_" else ScanDrafts.PREFIX
-        sessionDir = savedInstanceState?.getString("dir")?.let { File(it).apply { mkdirs() } }
-            ?: File(DocStore.tmpDir(this), prefix + System.currentTimeMillis()).apply { mkdirs() }
+        sessionDir = savedInstanceState?.getString("dir")?.let { File(it) }
+            ?: File(DocStore.tmpDir(this), prefix + System.currentTimeMillis())
+        // Held before the folder exists, so the library never mistakes it for an empty draft.
+        if (!single) ScanDrafts.hold(sessionDir)
+        sessionDir.mkdirs()
+        if (!single) ScanDrafts.setTarget(sessionDir, target)
         savedInstanceState?.getStringArrayList("shots")?.let { list -> shots.addAll(list.map { File(it) }.filter { it.exists() }) }
-        if (!single) { ScanDrafts.hold(sessionDir); ScanDrafts.setTarget(sessionDir, target) }
 
         counter = shots.size + (sessionDir.list()?.size ?: 0)
         container = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
@@ -250,8 +253,8 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun targetName() = target?.let { File(it).nameWithoutExtension } ?: ""
 
     override fun onDestroy() {
+        if (!single) ScanDrafts.release(sessionDir)
         if (!single && isFinishing) {
-            ScanDrafts.release(sessionDir)
             // Nothing taken: the empty folder isn't a draft.
             if (shots.isEmpty() && sessionDir.list { _, n -> n.endsWith(".jpg") }.isNullOrEmpty()) sessionDir.deleteRecursively()
         }
@@ -460,7 +463,11 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
             buf.get(bytes)
             f.writeBytes(bytes)
         } catch (e: Exception) {
-            Ui.main.post { toast("Couldn't save the picture.") }
+            Ui.main.post {
+                capturing = false
+                shutter.isEnabled = true
+                toast("Couldn't save the picture. Try again.")
+            }
             return
         } finally {
             img.close()
@@ -533,7 +540,14 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
             val inc = r.getOrNull() ?: return@busy
             inc.leftOutNote()?.let { toast(it) }
             if (inc.images.isEmpty()) { toast("No photos were chosen."); return@busy }
-            ReviewActivity.start(this, shots + inc.images, target)
+            // Picked photos join this scan's folder, so an unsaved draft keeps them too.
+            val moved = inc.images.map { f ->
+                val dest = File(sessionDir, "page_%03d.jpg".format(++counter))
+                if (f.renameTo(dest)) dest else runCatching { f.copyTo(dest, overwrite = true); f.delete(); dest }.getOrDefault(f)
+            }
+            inc.images.firstOrNull()?.parentFile?.delete()
+            shots.addAll(moved)
+            ReviewActivity.start(this, shots.toList(), target)
             finish()
         }
     }

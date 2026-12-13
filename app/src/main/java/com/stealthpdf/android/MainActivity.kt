@@ -119,7 +119,9 @@ class MainActivity : Activity() {
      * visit to the app; "Later" keeps the pages for another time.
      */
     private fun offerDraft() {
-        if (draftAsked || !WelcomeActivity.done(this)) return
+        // Only when opened from the home screen: a share or "Open with" visit runs in another
+        // app's task, where a scan screen of ours may still be waiting to come back.
+        if (draftAsked || intent?.action != Intent.ACTION_MAIN || !WelcomeActivity.done(this)) return
         draftAsked = true
         background({ ScanDrafts.find(this).firstOrNull() }) { r ->
             val d = r.getOrNull() ?: return@background

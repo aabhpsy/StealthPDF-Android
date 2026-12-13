@@ -58,6 +58,7 @@ class ReviewActivity : Activity() {
         if (pages.isEmpty()) { finish(); return }
         originals.addAll(pages.map { it.photo })
         savedInstanceState?.let { restore(it) }
+        if (pages.isEmpty()) { finish(); return }
         // While this screen is open its scan folders aren't offered as unsaved drafts.
         for (o in originals) o.parentFile?.takeIf { it.name.startsWith(ScanDrafts.PREFIX) }?.let { heldDirs.add(it) }
         heldDirs.forEach { ScanDrafts.hold(it) }
@@ -149,7 +150,7 @@ class ReviewActivity : Activity() {
         val photos = b.getStringArray("photos")
         if (photos != null) { pages.clear(); photos.forEach { pages.add(PageState(File(it))) } }
         b.getStringArray("originals")?.let { o -> originals.clear(); originals.addAll(o.map { File(it) }) }
-        index = b.getInt("index").coerceIn(0, pages.size - 1)
+        index = b.getInt("index")
         showResult = b.getBoolean("result")
         pages.forEachIndexed { i, p ->
             p.rotation = b.getInt("rot$i")
@@ -161,6 +162,10 @@ class ReviewActivity : Activity() {
                 )
             }
         }
+        // Photos discarded while the app was closed can't be shown or saved, so drop them.
+        val shown = pages.getOrNull(index)
+        pages.retainAll { it.photo.exists() }
+        index = pages.indexOf(shown).coerceAtLeast(0).coerceAtMost((pages.size - 1).coerceAtLeast(0))
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {

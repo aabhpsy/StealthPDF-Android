@@ -37,10 +37,16 @@ object ScanDrafts {
     fun find(ctx: Context): List<Draft> {
         val root = DocStore.tmpDir(ctx)
         val dirs = root.listFiles { f -> f.isDirectory && f.name.startsWith(PREFIX) } ?: return emptyList()
-        return dirs.filter { !inUse(it) }.mapNotNull { d ->
+        val now = System.currentTimeMillis()
+        // Folders near the end of their week are left to the startup sweep, which may be removing them.
+        return dirs.filter { !inUse(it) && now - it.lastModified() < KEEP_MS - 3_600_000L }.mapNotNull { d ->
             val photos = d.listFiles { f -> f.isFile && f.name.endsWith(".jpg") && f.length() > 0 }
                 ?.sortedBy { it.name } ?: emptyList()
-            if (photos.isEmpty()) { d.deleteRecursively(); return@mapNotNull null }
+            if (photos.isEmpty()) {
+                // An empty folder an hour old is left over from a scan with no pages.
+                if (now - d.lastModified() > 3_600_000L) d.deleteRecursively()
+                return@mapNotNull null
+            }
             val target = runCatching { File(d, TARGET_FILE).readText().trim() }.getOrNull()
                 ?.takeIf { t -> t.isNotEmpty() && File(t).let { it.exists() && it.canonicalPath.startsWith(DocStore.dir(ctx).canonicalPath + File.separator) } }
             Draft(d, photos, target)
