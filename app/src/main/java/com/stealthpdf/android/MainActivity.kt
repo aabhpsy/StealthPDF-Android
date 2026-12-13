@@ -83,6 +83,7 @@ class MainActivity : Activity() {
         }
         root.addFill(bottom)
         setContentView(root)
+        fitSystemBars()
         // After the system restarts the app, the incoming files were already imported.
         if (savedInstanceState == null) handleIncoming(intent)
     }

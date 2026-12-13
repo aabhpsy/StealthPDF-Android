@@ -83,3 +83,36 @@ jobs:
             core/build/reports/tests/
             app/build/reports/lint-results-debug.html
           retention-days: 7
+
+  # Every push to main also puts the test APK on one public "test-build" pre-release, so it
+  # downloads straight to a phone without signing in to GitHub. Pull requests never publish.
+  test-build:
+    name: Publish test build
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: StealthPDF-test-apk
+          path: apk
+
+      - name: Update the test-build release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          cp "$(ls apk/*.apk | head -1)" StealthPDF-test.apk
+          NOTES="Latest test build from main ($SHA). It installs beside the real app as StealthPDF Test. Each test build is signed with a new throwaway key, so uninstall the previous test build first. Test builds are debug builds, so keep real documents in a signed release."
+          # Replace the file in place, so the download link never goes missing.
+          if gh release view test-build >/dev/null 2>&1; then
+            gh release upload test-build StealthPDF-test.apk --clobber
+            gh release edit test-build --notes "$NOTES"
+          else
+            gh release create test-build StealthPDF-test.apk --prerelease --target main \
+              --title "Test build (latest main)" --notes "$NOTES"
+          fi

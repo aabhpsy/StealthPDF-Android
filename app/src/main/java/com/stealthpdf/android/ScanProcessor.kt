@@ -86,7 +86,11 @@ object ScanProcessor {
      * Straightens [src] along [quadNorm], turns it by [rotation] and applies [filter].
      * [maxSide] caps the output's long side.
      */
-    fun render(src: Bitmap, quadNorm: Quad, rotation: Int, filter: ScanFilter, maxSide: Int): Bitmap {
+    fun render(src: Bitmap, quadNorm: Quad, rotation: Int, filter: ScanFilter, maxSide: Int): Bitmap =
+        renderLook(src, quadNorm, rotation, filter, maxSide).first
+
+    /** Like [render], and also says which look was used (Auto picks one per page). */
+    fun renderLook(src: Bitmap, quadNorm: Quad, rotation: Int, filter: ScanFilter, maxSide: Int): Pair<Bitmap, ScanFilter> {
         val q = denormalize(quadNorm, src.width.toDouble(), src.height.toDouble())
         var (ow, oh) = q.outputSize()
         val longSide = max(ow, oh)
@@ -116,12 +120,13 @@ object ScanProcessor {
             result = Bitmap.createBitmap(out, 0, 0, out.width, out.height, rm, true)
             if (result !== out) out.recycle()
         }
+        var used = filter
         if (filter != ScanFilter.ORIGINAL) {
             val w = result.width
             val h = result.height
             val px = IntArray(w * h)
             result.getPixels(px, 0, w, 0, 0, w, h)
-            Enhance.apply(px, w, h, filter)
+            used = Enhance.apply(px, w, h, filter)
             if (!result.isMutable) {
                 val c = result.copy(Bitmap.Config.ARGB_8888, true)
                 result.recycle()
@@ -129,14 +134,14 @@ object ScanProcessor {
             }
             result.setPixels(px, 0, w, 0, 0, w, h)
         }
-        return result
+        return result to used
     }
 
     /** Full-quality page written to [dir]; black-and-white pages are kept lossless (PNG). */
     fun finishPage(photo: File, quadNorm: Quad, rotation: Int, filter: ScanFilter, dir: File, index: Int): PdfOps.ScanPage {
         val src = decodeUpright(photo, min(4000, PAGE_MAX + 600))
-        val page = try { render(src, quadNorm, rotation, filter, PAGE_MAX) } finally { src.recycle() }
-        val bw = filter == ScanFilter.BLACK_WHITE
+        val (page, used) = try { renderLook(src, quadNorm, rotation, filter, PAGE_MAX) } finally { src.recycle() }
+        val bw = used == ScanFilter.BLACK_WHITE
         val out = File(dir, "final_%03d.%s".format(index, if (bw) "png" else "jpg"))
         out.outputStream().use {
             if (bw) page.compress(Bitmap.CompressFormat.PNG, 100, it)

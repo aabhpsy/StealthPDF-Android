@@ -29,7 +29,7 @@ class ReviewActivity : Activity() {
     private class PageState(val photo: File) {
         var quad: Quad? = null
         var rotation = 0
-        var filter = ScanFilter.AUTO_COLOR
+        var filter = ScanFilter.AUTO
     }
 
     private val pages = ArrayList<PageState>()
@@ -37,7 +37,7 @@ class ReviewActivity : Activity() {
     private var target: File? = null
     private var preview: Bitmap? = null
     private var showResult = false
-    private var lastFilter = ScanFilter.AUTO_COLOR
+    private var lastFilter = ScanFilter.AUTO
     private var loadToken = 0
 
     private lateinit var crop: CropView
@@ -94,6 +94,7 @@ class ReviewActivity : Activity() {
         }
         root.addFill(bottom)
         setContentView(root)
+        fitSystemBars()
         go(index)
     }
 
@@ -128,7 +129,7 @@ class ReviewActivity : Activity() {
         showResult = b.getBoolean("result")
         pages.forEachIndexed { i, p ->
             p.rotation = b.getInt("rot$i")
-            p.filter = runCatching { ScanFilter.valueOf(b.getString("filter$i")!!) }.getOrDefault(ScanFilter.AUTO_COLOR)
+            p.filter = runCatching { ScanFilter.valueOf(b.getString("filter$i")!!) }.getOrDefault(ScanFilter.AUTO)
             b.getDoubleArray("quad$i")?.let { a ->
                 p.quad = Quad(
                     com.stealthpdf.core.Pt(a[0], a[1]), com.stealthpdf.core.Pt(a[2], a[3]),
