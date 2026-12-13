@@ -250,7 +250,7 @@ class PageEditActivity : Activity() {
             SheetItem(R.drawable.ic_approval, p.label.lowercase().replaceFirstChar { it.uppercase() }) { placeStamp(p.label, p.color) }
         } + SheetItem(R.drawable.ic_edit, "Your own words") {
             ask("Stamp words", "", hint = "For example: Checked by Aabhash", ok = "Add") { typed ->
-                val t = typed.replace('\n', ' ').trim().take(StampArt.MAX_LABEL)
+                val t = typed.replace('\n', ' ').trim().let { StampArt.clip(it) }
                 if (t.isNotEmpty()) placeStamp(t.uppercase(), StampArt.RED)
             }
         }
@@ -293,11 +293,15 @@ class PageEditActivity : Activity() {
                 SheetItem(R.drawable.ic_undo, "Undo this change") { marks.remove(m); selected = null; canvasView.invalidate() },
             ), note = "Was: ${m.run.text}")
             is EditMark.Stamp -> {
-                val redraw = { stampSize(m, m.w); canvasView.invalidate() }
+                val redraw = {
+                    stampSize(m, m.w)
+                    m.y = m.y.coerceIn(0f, max(0f, 1f - m.h)) // a taller stamp stays on the page
+                    canvasView.invalidate()
+                }
                 actionSheet("Stamp", listOf(
                     SheetItem(R.drawable.ic_edit, "Change words") {
                         ask("Stamp words", m.label, ok = "Done") { t ->
-                            val v = t.replace('\n', ' ').trim().take(StampArt.MAX_LABEL)
+                            val v = t.replace('\n', ' ').trim().let { StampArt.clip(it) }
                             if (v.isNotEmpty()) { m.label = v.uppercase(); redraw() }
                         }
                     },
@@ -693,6 +697,7 @@ class PageEditActivity : Activity() {
                         if (resizing && m is EditMark.Boxed) {
                             val ratio = m.h / m.w
                             m.w = (m.w + fdx).coerceIn(0.05f, max(0.05f, 1f - m.x))
+                            m.w = min(m.w, max(0.05f, (1f - m.y) / ratio))
                             m.h = m.w * ratio
                         } else {
                             m.x = (m.x + fdx).coerceIn(-0.05f, 0.98f)
@@ -711,7 +716,7 @@ class PageEditActivity : Activity() {
     }
 
     /** Five tools share one row on a narrow phone. */
-    private fun TextView.narrow() = apply { minWidth = 0; minimumWidth = 0; setPadding(dp(2), paddingTop, dp(2), paddingBottom) }
+    private fun TextView.narrow() = apply { minWidth = 0; minimumWidth = 0; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(2), paddingTop, dp(2), paddingBottom) }
 
     /** A screen font that looks like the page's font, for the preview. */
     private fun typefaceFor(name: String): android.graphics.Typeface {

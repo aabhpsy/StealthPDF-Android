@@ -33,6 +33,12 @@ object StampArt {
 
     const val MAX_LABEL = 30
 
+    /** Keeps at most [MAX_LABEL] characters without splitting an emoji or other two-part letter. */
+    fun clip(s: String): String {
+        val n = s.codePointCount(0, s.length)
+        return if (n <= MAX_LABEL) s else s.substring(0, s.offsetByCodePoints(0, MAX_LABEL))
+    }
+
     fun today(): String = SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date())
 
     private fun labelPaint(color: Int) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
