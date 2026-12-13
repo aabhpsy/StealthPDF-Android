@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private val selected = LinkedHashSet<File>() // keeps the order tapped, used for merging
     private var selecting = false
     private var pendingExport: File? = null
+    private var resumed = false
 
     private lateinit var list: ListView
     private lateinit var empty: View
@@ -103,7 +104,38 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         refresh()
+        offerDraft()
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
+    }
+
+    /**
+     * If the app closed before scanned pages were saved, offer to finish them. Asked once per
+     * visit to the app; "Later" keeps the pages for another time.
+     */
+    private fun offerDraft() {
+        if (draftAsked || !WelcomeActivity.done(this)) return
+        draftAsked = true
+        background({ ScanDrafts.find(this).firstOrNull() }) { r ->
+            val d = r.getOrNull() ?: return@background
+            if (!resumed) { draftAsked = false; return@background }
+            val n = d.photos.size
+            val where = d.target?.let { " for \"${File(it).nameWithoutExtension}\"" } ?: ""
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Finish your last scan?")
+                .setMessage((if (n == 1) "You scanned 1 page$where" else "You scanned $n pages$where") + " but didn't save yet.")
+                .setPositiveButton("Finish") { _, _ ->
+                    if (d.dir.exists()) ReviewActivity.start(this, d.photos.filter { it.exists() }, d.target)
+                }
+                .setNegativeButton("Discard") { _, _ -> ScanDrafts.discard(this, d.photos) }
+                .setNeutralButton("Later", null)
+                .show()
+        }
     }
 
     private fun refresh() {
@@ -355,6 +387,9 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        /** Unsaved scans are offered once each time the app starts, not on every return. */
+        private var draftAsked = false
+
         /** Copies a PDF to a place the user picked with the system "Save" screen. */
         fun exportTo(a: Activity, f: File, uri: Uri) {
             a.busy("Saving…", {

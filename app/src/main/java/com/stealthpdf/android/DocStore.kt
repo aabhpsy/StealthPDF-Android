@@ -100,7 +100,9 @@ object DocStore {
         val now = System.currentTimeMillis()
         runCatching {
             tmpDir(ctx).listFiles()?.forEach {
-                if (it.name.startsWith("placed_sig_") || now - it.lastModified() > 86_400_000L) it.deleteRecursively()
+                // Unsaved scans are kept for a week so the library can offer to finish them.
+                val keep = if (it.name.startsWith(ScanDrafts.PREFIX)) ScanDrafts.KEEP_MS else 86_400_000L
+                if (it.name.startsWith("placed_sig_") || now - it.lastModified() > keep) it.deleteRecursively()
             }
         }
         runCatching {
