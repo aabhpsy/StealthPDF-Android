@@ -4,10 +4,23 @@
         <item name="android:colorPrimary">@color/bar</item>
         <item name="android:colorPrimaryDark">@color/bar</item>
         <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowAnimationStyle">@style/ScreenMotion</item>
         <item name="android:windowBackground">@color/surface_light</item>
     </style>
     <style name="CameraTheme" parent="android:Theme.Material.NoActionBar.Fullscreen">
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowAnimationStyle">@style/ScreenMotion</item>
+    </style>
+    <style name="TourTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/surface_light</item>
+        <item name="android:windowAnimationStyle">@style/ScreenMotion</item>
+    </style>
+    <style name="ScreenMotion" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/open_enter</item>
+        <item name="android:activityOpenExitAnimation">@anim/open_exit</item>
+        <item name="android:activityCloseEnterAnimation">@anim/close_enter</item>
+        <item name="android:activityCloseExitAnimation">@anim/close_exit</item>
     </style>
 </resources>

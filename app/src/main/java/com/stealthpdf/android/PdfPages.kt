@@ -33,6 +33,10 @@ class PdfPages(val file: File) : Closeable {
         renderer.openPage(index).use { Pair(it.width, it.height) }
     }
 
+    /** The picture [render] already made for these settings, if it is still kept. */
+    fun cached(index: Int, widthPx: Int, extraRotation: Int = 0): Bitmap? =
+        cache.get("$index/$widthPx/$extraRotation")
+
     /** Renders a page [widthPx] wide, turned by [extraRotation] degrees (for unsaved edits). */
     fun render(index: Int, widthPx: Int, extraRotation: Int = 0): Bitmap {
         val key = "$index/$widthPx/$extraRotation"

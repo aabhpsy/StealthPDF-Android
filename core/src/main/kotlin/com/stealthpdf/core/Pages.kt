@@ -39,6 +39,18 @@ class PagePlan(pageCount: Int) {
         pages.add(to, p)
     }
 
+    /**
+     * While one page is being dragged from [from] to [to], the page shown at [pos] is the
+     * plan's page at the returned index. Dropping it then needs one [move], so one undo step.
+     */
+    fun shownIndex(pos: Int, from: Int, to: Int): Int = when {
+        from < 0 || from == to -> pos
+        pos == to -> from
+        from < to && pos in from until to -> pos + 1
+        from > to && pos in (to + 1)..from -> pos - 1
+        else -> pos
+    }
+
     fun rotate(indices: Collection<Int>, delta: Int) {
         val valid = indices.filter { it in pages.indices }
         if (valid.isEmpty()) return

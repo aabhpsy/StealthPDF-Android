@@ -82,22 +82,59 @@ fun roundRect(color: Int, radius: Float, strokeColor: Int = 0, strokePx: Int = 0
     if (strokePx > 0) setStroke(strokePx, strokeColor)
 }
 
-/** A rounded button. [filled] gives the teal main-action look. */
-fun Context.pill(text: String, filled: Boolean = false, onClick: (View) -> Unit): Button =
-    Button(this).apply {
+/**
+ * A rounded button. [filled] gives the teal main-action look. [icon] puts a small symbol
+ * before the words, kept next to them even when the button is wide.
+ */
+fun Context.pill(text: String, filled: Boolean = false, icon: Int = 0, onClick: (View) -> Unit): Button =
+    PillButton(this).apply {
         this.text = text
         isAllCaps = false
         textSize = 15f
         minHeight = dp(44)
         minimumHeight = dp(44)
-        stateListAnimator = null
-        setPadding(dp(18), 0, dp(18), 0)
+        setSingleLine()
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        basePad = dp(if (icon != 0) 14 else 18)
+        setPadding(basePad, 0, basePad, 0)
         val bg = if (filled) roundRect(Ui.ACCENT, dp(22).toFloat())
         else roundRect(Color.TRANSPARENT, dp(22).toFloat(), Ui.line(context), dp(1))
         background = RippleDrawable(ColorStateList.valueOf(0x33808080), bg, null)
-        setTextColor(if (filled) Color.WHITE else Ui.text(context))
+        val fg = if (filled) Color.WHITE else Ui.text(context)
+        setTextColor(enabledColors(fg))
+        if (icon != 0) {
+            val d = context.getDrawable(icon)!!.mutate()
+            d.setBounds(0, 0, dp(20), dp(20))
+            setCompoundDrawablesRelative(d, null, null, null)
+            compoundDrawablePadding = dp(8)
+            compoundDrawableTintList = enabledColors(if (filled) Color.WHITE else Ui.ACCENT)
+        }
+        pressMotion()
         setOnClickListener(onClick)
     }
+
+/** A colour that fades when its view is switched off. */
+fun enabledColors(c: Int) = ColorStateList(
+    arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+    intArrayOf((c and 0x00FFFFFF) or 0x55000000, c),
+)
+
+/** The gentle shrink while a button is held down. */
+fun View.pressMotion() {
+    stateListAnimator = android.animation.AnimatorInflater.loadStateListAnimator(context, R.animator.press_scale)
+}
+
+/** A Button that keeps its start icon beside the words instead of at the far edge. */
+class PillButton(ctx: Context) : Button(ctx) {
+    var basePad = 0
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        val icon = compoundDrawablesRelative[0] ?: return
+        val content = icon.bounds.width() + compoundDrawablePadding + kotlin.math.ceil(paint.measureText(text.toString())).toInt() + 1
+        val side = maxOf(basePad, (width - content) / 2)
+        if (paddingStart != side) setPaddingRelative(side, paddingTop, side, paddingBottom)
+    }
+}
 
 fun LinearLayout.addWeighted(v: View, weight: Float = 1f, marginDp: Int = 0) {
     val lp = if (orientation == LinearLayout.HORIZONTAL)
