@@ -22,7 +22,7 @@ jobs:
   build:
     name: Build & test
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       # This repository uses SHA-256 commit ids, which actions/checkout doesn't handle yet,
       # so a plain git clone fetches the branch (git detects the format by itself).
@@ -49,6 +49,22 @@ jobs:
       - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      # The offline OCR engine (Tesseract) is built from pinned sources once and cached;
+      # later runs reuse it until tools/ocr/build.sh changes.
+      - name: Pick the NDK
+        id: ndk
+        run: |
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "name=$(basename "$ANDROID_NDK_LATEST_HOME")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: third_party/out
+          key: ocr-engine-${{ runner.os }}-${{ steps.ndk.outputs.name }}-${{ hashFiles('tools/ocr/build.sh') }}
+
+      - name: Build the OCR engine
+        run: tools/ocr/build.sh
 
       - name: Engine tests, test APK and lint
         run: ./gradlew --no-daemon :core:test :app:assembleDebug :app:lintDebug

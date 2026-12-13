@@ -48,6 +48,11 @@ class AboutActivity : Activity() {
             "Bouncy Castle License" to "BouncyCastle-LICENSE.txt",
             // Same license text as PdfBox-Android: the Apache License 2.0.
             "Material Symbols icons (Apache License 2.0)" to "PdfBox-Android-LICENSE.txt",
+            // The text reader (OCR) and its language data are also Apache License 2.0.
+            "Tesseract OCR, Tesseract4Android and language data (Apache License 2.0)" to "PdfBox-Android-LICENSE.txt",
+            "Leptonica (BSD 2-clause)" to "Leptonica-LICENSE.txt",
+            "libpng (PNG Reference Library License)" to "libpng-LICENSE.txt",
+            "libjpeg (Independent JPEG Group)" to "libjpeg-LICENSE.txt",
         )
         choose("Licenses", docs.map { it.first }) { which ->
             val (title, name) = docs[which]

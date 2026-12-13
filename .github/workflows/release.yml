@@ -26,7 +26,7 @@ jobs:
     # Releases are made from main only, so the tag matches what was built.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       # SHA-256 repository: a plain clone instead of actions/checkout.
       - name: Check out
@@ -56,6 +56,22 @@ jobs:
         run: |
           if [ -z "$KEYSTORE_B64" ]; then echo "::error::Signing secrets are not set. See the top of this workflow."; exit 1; fi
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+
+      # The offline OCR engine (Tesseract) is built from pinned sources once and cached;
+      # later runs reuse it until tools/ocr/build.sh changes.
+      - name: Pick the NDK
+        id: ndk
+        run: |
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "name=$(basename "$ANDROID_NDK_LATEST_HOME")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: third_party/out
+          key: ocr-engine-${{ runner.os }}-${{ steps.ndk.outputs.name }}-${{ hashFiles('tools/ocr/build.sh') }}
+
+      - name: Build the OCR engine
+        run: tools/ocr/build.sh
 
       - name: Build release APK and Play bundle
         env:
