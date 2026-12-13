@@ -55,6 +55,13 @@ android {
         }
     }
 
+    sourceSets {
+        getByName("main") {
+            // Built-in OCR languages (English and Nepali), from tools/ocr/build.sh.
+            assets.srcDir(rootProject.file("third_party/out/assets"))
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -92,6 +99,7 @@ kotlin {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":ocr"))
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     constraints {
         // PdfBox-Android 2.0.27.0 asks for Bouncy Castle 1.72, which has known security fixes

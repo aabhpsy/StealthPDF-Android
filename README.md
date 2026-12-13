@@ -17,6 +17,9 @@ This is the phone companion to the desktop app at [stealthpdf.com](https://steal
 - **Fill forms** in PDFs that have form fields, then lock the answers or keep them editable.
 - **Type text** anywhere on a page, and **sign** with a saved signature.
 - **Compress** large PDFs. A smaller copy is kept only when it is really smaller.
+- **Make text searchable (OCR):** reads scanned pages on the phone and adds hidden text, so
+  you can search, select and copy. English and Nepali are built in; add other languages from
+  a Tesseract `.traineddata` file.
 - **Remove a password** you know, or printing and copying limits.
 - **Share** or **save** any PDF to your phone.
 
@@ -41,11 +44,15 @@ included in the app under About > Licenses. A security and privacy review is in
 
 ## Building
 
-Needs JDK 17 and the Android SDK (API 35).
+Needs JDK 17, the Android SDK (API 36), the Android NDK and cmake.
 
 ```sh
+tools/ocr/build.sh            # builds the OCR engine once, into third_party/
 ./gradlew :core:test :app:assembleDebug
 ```
+
+`tools/ocr/build.sh` fetches Tesseract (through Tesseract4Android) at a pinned commit, builds
+it for phones, and downloads the English and Nepali language files, checked by SHA-256.
 
 The scanning and page logic lives in `core/`, a plain Kotlin module with its own tests, which
 also builds without the Android SDK:
@@ -55,8 +62,9 @@ also builds without the Android SDK:
 ```
 
 The app uses only Android's own framework APIs plus
-[PdfBox-Android](https://github.com/TomRoush/PdfBox-Android), which keeps the APK small and
-free of Google services.
+[PdfBox-Android](https://github.com/TomRoush/PdfBox-Android) and
+[Tesseract](https://github.com/tesseract-ocr/tesseract) for OCR, which keeps it free of Google
+services.
 
 ## License
 

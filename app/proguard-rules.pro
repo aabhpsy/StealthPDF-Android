@@ -7,3 +7,8 @@
 -dontwarn com.gemalto.jp2.**
 -dontwarn org.bouncycastle.**
 -dontwarn javax.naming.**
+
+# OCR engine: the native code finds these classes, fields and methods by name.
+-keep class com.googlecode.tesseract.android.** { *; }
+-keep class com.googlecode.leptonica.android.** { *; }
+-dontwarn androidx.annotation.**

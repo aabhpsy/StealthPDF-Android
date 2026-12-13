@@ -26,7 +26,7 @@ jobs:
     # Releases are made from main only, so the tag matches what was built.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       # SHA-256 repository: a plain clone instead of actions/checkout.
       - name: Check out
@@ -50,6 +50,23 @@ jobs:
         with:
           cache-read-only: true
 
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: ocr-cache
+        with:
+          path: third_party/out
+          key: ocr-engine-${{ runner.os }}-${{ hashFiles('tools/ocr/build.sh') }}
+
+      - name: Build the OCR engine
+        if: steps.ocr-cache.outputs.cache-hit != 'true'
+        run: |
+          NDK_VERSION="$(sed -n 's/^NDK_VERSION="\(.*\)"$/\1/p' tools/ocr/build.sh)"
+          CMAKE_VERSION="$(sed -n 's/^CMAKE_VERSION="\(.*\)"$/\1/p' tools/ocr/build.sh)"
+          NEED=""
+          [ -d "$ANDROID_HOME/ndk/$NDK_VERSION" ] || NEED="$NEED ndk;$NDK_VERSION"
+          [ -x "$ANDROID_HOME/cmake/$CMAKE_VERSION/bin/cmake" ] || NEED="$NEED cmake;$CMAKE_VERSION"
+          if [ -n "$NEED" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install $NEED >/dev/null; fi
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION" tools/ocr/build.sh
+
       - name: Restore signing key
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -57,6 +74,8 @@ jobs:
           if [ -z "$KEYSTORE_B64" ]; then echo "::error::Signing secrets are not set. See the top of this workflow."; exit 1; fi
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
 
+      # The offline OCR engine (Tesseract) is built from pinned sources once and cached;
+      # later runs reuse it until tools/ocr/build.sh changes.
       - name: Build release APK and Play bundle
         env:
           STEALTHPDF_KEYSTORE: ${{ runner.temp }}/release.keystore

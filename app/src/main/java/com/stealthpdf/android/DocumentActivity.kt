@@ -354,6 +354,7 @@ class DocumentActivity : Activity() {
         menu.add(0, 5, 0, "Rename")
         menu.add(0, 6, 0, "Reverse page order")
         menu.add(0, 7, 0, "Remove password or limits")
+        menu.add(0, 8, 0, "Make text searchable")
         return true
     }
 
@@ -370,6 +371,7 @@ class DocumentActivity : Activity() {
             }
             6 -> { plan.reverse(); changed() }
             7 -> removeLimits()
+            8 -> withSaved { startOcr() }
         }
         return true
     }
@@ -404,6 +406,7 @@ class DocumentActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
+        if (requestCode == OcrScreen.REQ_LANGUAGE) { data?.data?.let { OcrScreen.onLanguagePicked(this, it, file, security == PdfOps.Security.RESTRICTED) { reload(force = true) } }; return }
         if (requestCode == Imports.REQ_EXPORT) { data?.data?.let { MainActivity.exportTo(this, file, it) }; return }
         if (requestCode != Imports.REQ_PICK) return
         val uris = Imports.urisFrom(data)
@@ -459,6 +462,8 @@ class DocumentActivity : Activity() {
                 .onFailure { info("Couldn't split", it.friendly()) }
         }
     }
+
+    private fun startOcr() = OcrScreen.start(this, file, security == PdfOps.Security.RESTRICTED) { reload(force = true) }
 
     private fun removeLimits() {
         if (security == PdfOps.Security.NONE) { info("Nothing to remove", "This PDF has no password and no printing or copying limits."); return }
