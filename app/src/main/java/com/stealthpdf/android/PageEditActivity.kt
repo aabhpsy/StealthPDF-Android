@@ -2,6 +2,7 @@ package com.stealthpdf.android
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -35,6 +36,8 @@ class PageEditActivity : Activity() {
         class Text(page: Int, x: Float, y: Float, var text: String, var sizePt: Float, var color: Int) : EditMark(page, x, y)
         /** [w],[h] are fractions of the page's width and height. */
         class Sig(page: Int, x: Float, y: Float, var w: Float, var h: Float, val file: File) : EditMark(page, x, y)
+        /** A line already on the page, retyped. [paper] is the page colour behind it. An empty [text] removes the line. */
+        class Replace(page: Int, val run: PdfText.Run, var text: String, val paper: Int, x: Float, y: Float) : EditMark(page, x, y)
     }
 
     private lateinit var file: File
@@ -47,6 +50,11 @@ class PageEditActivity : Activity() {
     private val sigCache = HashMap<File, Bitmap>()
 
     private lateinit var canvasView: PageCanvas
+    private lateinit var editBtn: TextView
+    private var pendingSig: File? = null
+    private var editMode = false
+    private val runs = HashMap<Int, List<PdfText.Run>>()
+    private val runsFailed = HashSet<Int>()
     private lateinit var pageLabel: TextView
 
     private val dirty get() = values.isNotEmpty() || marks.isNotEmpty()
@@ -63,10 +71,10 @@ class PageEditActivity : Activity() {
         val root = vbox { setBackgroundColor(Ui.surface(context)) }
         val nav = hbox(6) {
             gravity = Gravity.CENTER
-            addWrap(pill("‹") { go(page - 1) }, 4)
+            addWrap(pill("", icon = R.drawable.ic_chevron_left) { go(page - 1) }.apply { contentDescription = "Previous page" }, 4)
             pageLabel = label("", 14f).apply { gravity = Gravity.CENTER; minWidth = dp(110) }
             addWrap(pageLabel, 4)
-            addWrap(pill("›") { go(page + 1) }, 4)
+            addWrap(pill("", icon = R.drawable.ic_chevron_right) { go(page + 1) }.apply { contentDescription = "Next page" }, 4)
         }
         root.addFill(nav)
         canvasView = PageCanvas()
@@ -77,15 +85,23 @@ class PageEditActivity : Activity() {
         root.addFill(hint)
         val bottom = hbox(10) {
             setBackgroundColor(Ui.card(context))
-            addWeighted(pill("Add text") { addText() }, 1f, 4)
-            addWeighted(pill("Sign") { sign() }, 1f, 4)
-            addWeighted(pill("Save", filled = true) { save() }, 1f, 4)
+            addWeighted(toolButton(R.drawable.ic_text_fields, "Add text") { addText() }, 1f, 2)
+            editBtn = toolButton(R.drawable.ic_edit, "Edit text") { toggleEditText() }
+            addWeighted(editBtn, 1f, 2)
+            addWeighted(toolButton(R.drawable.ic_signature, "Sign") { sign() }, 1f, 2)
+            addWeighted(pill("Save", filled = true, icon = R.drawable.ic_save) { save() }, 1.2f, 4)
         }
         root.addFill(bottom)
         setContentView(root)
         // This screen pans for the keyboard itself.
         fitSystemBars(ime = false)
         load()
+        tipOnce("fill_sign", R.drawable.ic_signature, "Fill and sign", listOf(
+            R.drawable.ic_touch_app to "Tap a shaded box to fill it in.",
+            R.drawable.ic_text_fields to "Add text puts new words anywhere. Edit text changes words already on the page.",
+            R.drawable.ic_signature to "Sign with your finger, or from a photo of your signature on paper.",
+            R.drawable.ic_swipe to "Drag text or a signature to move it. Pinch to zoom.",
+        ))
     }
 
     override fun onDestroy() {
@@ -115,6 +131,7 @@ class PageEditActivity : Activity() {
         if (p !in 0 until n) return
         page = p; selected = null
         showPage()
+        if (editMode) loadRuns()
     }
 
     private fun showPage() {
@@ -173,16 +190,37 @@ class PageEditActivity : Activity() {
 
     private fun sign() {
         val saved = SignatureStore.list(this)
-        val items = saved.indices.map { "Signature ${it + 1}" } + "Draw a new signature" + (if (saved.isNotEmpty()) listOf("Delete saved signatures") else emptyList())
-        choose("Sign", items) { which ->
-            when {
-                which < saved.size -> placeSignature(saved[which])
-                which == saved.size -> SignatureStore.draw(this) { placeSignature(it) }
-                else -> confirm("Delete saved signatures?", "They are removed from this phone. Signatures already in PDFs stay.", "Delete") {
-                    SignatureStore.clear(this); toast("Saved signatures deleted.")
-                }
+        val items = ArrayList<SheetItem>()
+        saved.forEachIndexed { i, f -> items.add(SheetItem(R.drawable.ic_ink_pen, "Signature ${i + 1}") { placeSignature(f) }) }
+        items.add(SheetItem(R.drawable.ic_draw, "Draw a new signature") { SignatureStore.draw(this) { placeSignature(it) } })
+        items.add(SheetItem(R.drawable.ic_photo_camera, "Photo of a signature on paper") { importSignature(SignatureImportActivity.SOURCE_CAMERA) })
+        items.add(SheetItem(R.drawable.ic_photo_library, "Signature picture from your phone") { importSignature(SignatureImportActivity.SOURCE_PICTURE) })
+        if (saved.isNotEmpty()) items.add(SheetItem(R.drawable.ic_delete, "Delete saved signatures", danger = true) {
+            confirm("Delete saved signatures?", "They are removed from this phone. Signatures already in PDFs stay.", "Delete") {
+                SignatureStore.clear(this); toast("Saved signatures deleted.")
             }
-        }
+        })
+        actionSheet("Sign", items)
+    }
+
+    private fun importSignature(source: String) {
+        startActivityForResult(Intent(this, SignatureImportActivity::class.java).putExtra(SignatureImportActivity.EXTRA_SOURCE, source), REQ_SIG)
+    }
+
+    @Deprecated("Framework API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_SIG || resultCode != RESULT_OK) return
+        // Only a file in the saved-signatures folder is placed.
+        val f = data?.getStringExtra(SignatureImportActivity.EXTRA_SAVED)?.let { File(it) } ?: return
+        if (!f.exists() || f.canonicalFile.parentFile != SignatureStore.dir(this).canonicalFile) return
+        pendingSig = f
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Placed once the page is showing, so it lands in view.
+        pendingSig?.let { f -> pendingSig = null; canvasView.post { placeSignature(f) } }
     }
 
     /** Each placed signature uses its own copy, so deleting saved signatures can't drop it. */
@@ -204,19 +242,79 @@ class PageEditActivity : Activity() {
 
     private fun markOptions(m: EditMark) {
         when (m) {
-            is EditMark.Text -> choose("Text", listOf("Change text", "Bigger", "Smaller", "Black", "Blue", "Red", "Remove")) { w ->
-                when (w) {
-                    0 -> ask("Change text", m.text, ok = "Done") { if (it.isNotBlank()) m.text = it.trim(); canvasView.invalidate() }
-                    1 -> m.sizePt = min(48f, m.sizePt + 2f)
-                    2 -> m.sizePt = max(6f, m.sizePt - 2f)
-                    3 -> m.color = Color.BLACK
-                    4 -> m.color = 0xFF1A3FA0.toInt()
-                    5 -> m.color = 0xFFB3261E.toInt()
-                    6 -> { marks.remove(m); selected = null }
-                }
-                canvasView.invalidate()
+            is EditMark.Text -> {
+                val redraw = { canvasView.invalidate() }
+                actionSheet("Text", listOf(
+                    SheetItem(R.drawable.ic_edit, "Change text") { ask("Change text", m.text, ok = "Done") { if (it.isNotBlank()) m.text = it.trim(); redraw() } },
+                    SheetItem(R.drawable.ic_add, "Bigger") { m.sizePt = min(48f, m.sizePt + 2f); redraw() },
+                    SheetItem(R.drawable.ic_text_fields, "Smaller") { m.sizePt = max(6f, m.sizePt - 2f); redraw() },
+                    SheetItem(R.drawable.ic_contrast, "Black") { m.color = Color.BLACK; redraw() },
+                    SheetItem(R.drawable.ic_ink_pen, "Blue") { m.color = 0xFF1A3FA0.toInt(); redraw() },
+                    SheetItem(R.drawable.ic_ink_pen, "Red") { m.color = 0xFFB3261E.toInt(); redraw() },
+                    SheetItem(R.drawable.ic_delete, "Remove", danger = true) { marks.remove(m); selected = null; redraw() },
+                ))
             }
-            is EditMark.Sig -> choose("Signature", listOf("Remove")) { marks.remove(m); runCatching { m.file.delete() }; selected = null; canvasView.invalidate() }
+            is EditMark.Replace -> actionSheet("Changed text", listOf(
+                SheetItem(R.drawable.ic_edit, "Change again") {
+                    ask("Change text", m.text, hint = if (m.run.cover) "Leave empty to cover this line" else "Leave empty to remove this line", ok = "Done") { m.text = it.replace('\n', ' ').trimEnd(); canvasView.invalidate() }
+                },
+                SheetItem(R.drawable.ic_undo, "Undo this change") { marks.remove(m); selected = null; canvasView.invalidate() },
+            ), note = "Was: ${m.run.text}")
+            is EditMark.Sig -> actionSheet("Signature", listOf(
+                SheetItem(R.drawable.ic_delete, "Remove", danger = true) { marks.remove(m); runCatching { m.file.delete() }; selected = null; canvasView.invalidate() },
+            ))
+        }
+    }
+
+    // ---------- Changing text already on the page ----------
+
+    private fun toggleEditText() {
+        if (editMode) { setEditMode(false); return }
+        setEditMode(true)
+        loadRuns()
+    }
+
+    private fun setEditMode(on: Boolean) {
+        editMode = on
+        editBtn.text = if (on) "Done" else "Edit text"
+        editBtn.isSelected = on
+        selected = null
+        canvasView.invalidate()
+    }
+
+    private fun loadRuns() {
+        val p = page
+        if (runs.containsKey(p)) { afterRuns(p); return }
+        background({ PdfOps.open(file).use { d -> PdfText.runs(d, p).map { it.forScreen() } } }) { r ->
+            runs[p] = r.getOrElse { emptyList() }
+            if (r.isFailure) runsFailed.add(p)
+            if (p == page && editMode) afterRuns(p)
+        }
+    }
+
+    private fun afterRuns(p: Int) {
+        canvasView.invalidate()
+        if (p in runsFailed) { toast("The text on this page couldn't be read for editing. Add text still works."); return }
+        if (runs[p].isNullOrEmpty()) {
+            toast("No typed text found on this page. If it's a scan, use Add text instead.")
+            return
+        }
+        tipOnce("edit_text", R.drawable.ic_edit, "Edit text", listOf(
+            R.drawable.ic_touch_app to "Tap an outlined line to change its words. Leave it empty to remove the line.",
+            R.drawable.ic_text_fields to "The page's own font is used when it has every letter you type. If not, the closest standard font is used.",
+            R.drawable.ic_save to "Nothing changes in the file until you save.",
+        ))
+    }
+
+    private fun editRun(r: PdfText.Run, paper: Int) {
+        val (pw, ph) = pageSize()
+        if (r.cover) toast("This line is part of the page's picture or a fixed drawing. Your words go on top and the old ones are covered, not removed from the file.")
+        ask("Change text", r.text, hint = if (r.cover) "Leave empty to cover this line" else "Leave empty to remove this line", ok = "Done") { typed ->
+            val t = typed.replace('\n', ' ').trimEnd()
+            if (t == r.text) return@ask
+            val m = EditMark.Replace(page, r, t, paper, r.box[0] / pw, r.box[1] / ph)
+            marks.add(m); selected = null
+            canvasView.invalidate()
         }
     }
 
@@ -243,6 +341,7 @@ class PageEditActivity : Activity() {
                 // The PDF side anchors text at its baseline; ours is the box top.
                 is EditMark.Text -> PdfOps.Mark.Text(m.page, m.x * pw, m.y * ph + m.sizePt * 0.9f, m.text, m.sizePt, m.color)
                 is EditMark.Sig -> PdfOps.Mark.Picture(m.page, m.x * pw, m.y * ph, m.w * pw, m.h * ph, m.file)
+                is EditMark.Replace -> PdfOps.Mark.Replace(m.page, PdfText.Change(m.run.index, m.run.text, m.run.box, m.text), m.paper)
             }
         }
         val vals = HashMap(values)
@@ -297,6 +396,11 @@ class PageEditActivity : Activity() {
             pathEffect = DashPathEffect(floatArrayOf(dp(6).toFloat(), dp(4).toFloat()), 0f)
         }
         private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT }
+        private val runFill = Paint().apply { color = (Ui.ACCENT and 0x00FFFFFF) or 0x1A000000 }
+        private val runEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = (Ui.ACCENT and 0x00FFFFFF) or 0x99000000.toInt(); style = Paint.Style.STROKE; strokeWidth = dp(1).toFloat()
+        }
+        private val coverPaint = Paint()
 
         private var dragging: EditMark? = null
         private var resizing = false
@@ -369,7 +473,56 @@ class PageEditActivity : Activity() {
 
         private fun sigBounds(m: EditMark.Sig) = RectF(sx(m.x), sy(m.y), sx(m.x + m.w), sy(m.y + m.h))
 
-        private fun boundsOf(m: EditMark) = when (m) { is EditMark.Text -> textBounds(m); is EditMark.Sig -> sigBounds(m) }
+        private fun runRect(r: PdfText.Run): RectF {
+            val k = pxPerPt()
+            return RectF(pageRect.left + r.box[0] * k, pageRect.top + r.box[1] * k, pageRect.left + r.box[2] * k, pageRect.top + r.box[3] * k)
+        }
+
+        private fun replacePaint(m: EditMark.Replace): TextPaint {
+            textPaint.textSize = m.run.size * pxPerPt()
+            textPaint.color = 0xFF000000.toInt() or m.run.rgb
+            textPaint.typeface = typefaceFor(m.run.fontLabel)
+            return textPaint
+        }
+
+        private fun replaceBounds(m: EditMark.Replace): RectF {
+            val r = runRect(m.run)
+            val w = replacePaint(m).measureText(m.text)
+            textPaint.typeface = null
+            return RectF(r.left, r.top, max(r.right, r.left + w), r.bottom)
+        }
+
+        private fun boundsOf(m: EditMark) = when (m) {
+            is EditMark.Text -> textBounds(m)
+            is EditMark.Sig -> sigBounds(m)
+            is EditMark.Replace -> replaceBounds(m)
+        }
+
+        /** The page colour around a line, from the picture of the page. */
+        fun paperAround(r: PdfText.Run): Int {
+            val b = bmp ?: return Color.WHITE
+            val sx = b.width / pageRect.width(); val sy = b.height / pageRect.height()
+            val rr = runRect(r)
+            val pad = 2f
+            val pts = listOf(
+                rr.left - pad to rr.top - pad, rr.centerX() to rr.top - pad, rr.right + pad to rr.top - pad,
+                rr.left - pad to rr.bottom + pad, rr.centerX() to rr.bottom + pad, rr.right + pad to rr.bottom + pad,
+                rr.left - pad to rr.centerY(), rr.right + pad to rr.centerY(),
+            )
+            val colors = pts.mapNotNull { (x, y) ->
+                val px = ((x - pageRect.left) * sx).toInt(); val py = ((y - pageRect.top) * sy).toInt()
+                if (px in 0 until b.width && py in 0 until b.height) b.getPixel(px, py) else null
+            }
+            if (colors.isEmpty()) return Color.WHITE
+            return colors.sortedBy { Color.red(it) * 3 + Color.green(it) * 6 + Color.blue(it) }[colors.size / 2] or 0xFF000000.toInt()
+        }
+
+        fun runAt(x: Float, y: Float): PdfText.Run? {
+            val list = runs[page] ?: return null
+            val slop = dp(4).toFloat()
+            val changed = marks.filterIsInstance<EditMark.Replace>().filter { it.page == page }.map { it.run.index }.toSet()
+            return list.lastOrNull { it.index !in changed && runRect(it).apply { inset(-slop, -slop) }.contains(x, y) }
+        }
 
         override fun onDraw(canvas: Canvas) {
             val b = bmp ?: return
@@ -403,6 +556,15 @@ class PageEditActivity : Activity() {
                 if (!f.readOnly) canvas.drawRect(r, fieldEdge)
             }
 
+            if (editMode) {
+                val changed = marks.filterIsInstance<EditMark.Replace>().filter { it.page == page }.map { it.run.index }.toSet()
+                for (r in runs[page].orEmpty()) {
+                    if (r.index in changed) continue
+                    val rr = runRect(r)
+                    canvas.drawRect(rr, runFill); canvas.drawRect(rr, runEdge)
+                }
+            }
+
             for (m in marks) {
                 if (m.page != page) continue
                 when (m) {
@@ -412,6 +574,17 @@ class PageEditActivity : Activity() {
                         canvas.drawText(m.text, r.left, r.top + textPaint.textSize * 0.9f, textPaint)
                     }
                     is EditMark.Sig -> sigBitmap(m.file)?.let { canvas.drawBitmap(it, null, sigBounds(m), paperPaint) }
+                    is EditMark.Replace -> {
+                        // A preview: the old words covered in the page colour, the new ones on the same line.
+                        val old = runRect(m.run).apply { inset(-1f, -1f) }
+                        coverPaint.color = m.paper
+                        canvas.drawRect(old, coverPaint)
+                        if (m.text.isNotEmpty()) {
+                            val tp = replacePaint(m)
+                            canvas.drawText(m.text, old.left + 1f, pageRect.top + m.run.baseY * pxPerPt(), tp)
+                            tp.typeface = null
+                        }
+                    }
                 }
                 if (m === selected) {
                     val r = boundsOf(m).apply { inset(-dp(4).toFloat(), -dp(4).toFloat()) }
@@ -428,8 +601,11 @@ class PageEditActivity : Activity() {
 
         private fun tap(x: Float, y: Float) {
             markAt(x, y)?.let { m ->
-                if (m === selected) markOptions(m) else { selected = m; invalidate() }
+                if (m === selected || m is EditMark.Replace) markOptions(m) else { selected = m; invalidate() }
                 return
+            }
+            if (editMode) {
+                runAt(x, y)?.let { r -> selected = null; invalidate(); editRun(r, paperAround(r)); return }
             }
             if (selected != null) { selected = null; invalidate(); return }
             val fx = (x - pageRect.left) / pageRect.width(); val fy = (y - pageRect.top) / pageRect.height()
@@ -449,7 +625,7 @@ class PageEditActivity : Activity() {
                         val r = sigBounds(sel)
                         if (abs(e.x - r.right) < dp(28) && abs(e.y - r.bottom) < dp(28)) { resizing = true; dragging = sel }
                     }
-                    if (dragging == null) dragging = markAt(e.x, e.y)
+                    if (dragging == null) dragging = markAt(e.x, e.y)?.takeIf { it !is EditMark.Replace }
                     if (dragging != null) parent?.requestDisallowInterceptTouchEvent(true)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> dragging = null
@@ -482,7 +658,22 @@ class PageEditActivity : Activity() {
         }
     }
 
+    /** A screen font that looks like the page's font, for the preview. */
+    private fun typefaceFor(name: String): android.graphics.Typeface {
+        val n = name.lowercase()
+        val family = when {
+            Regex("courier|mono|consol|typewriter").containsMatchIn(n) -> android.graphics.Typeface.MONOSPACE
+            Regex("times|serif|georgia|cambria|garamond|book|minion|palatino|roman|baskerville|caslon").containsMatchIn(n.replace("sans", "")) -> android.graphics.Typeface.SERIF
+            else -> android.graphics.Typeface.SANS_SERIF
+        }
+        val bold = Regex("bold|black|heavy|semibold|demi").containsMatchIn(n)
+        val italic = Regex("italic|oblique").containsMatchIn(n)
+        val style = when { bold && italic -> android.graphics.Typeface.BOLD_ITALIC; bold -> android.graphics.Typeface.BOLD; italic -> android.graphics.Typeface.ITALIC; else -> android.graphics.Typeface.NORMAL }
+        return android.graphics.Typeface.create(family, style)
+    }
+
     companion object {
         const val EXTRA_PAGE = "page"
+        private const val REQ_SIG = 4301
     }
 }

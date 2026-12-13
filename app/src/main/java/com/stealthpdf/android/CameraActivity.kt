@@ -72,6 +72,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
     private var generation = 0
     private var resumed = false
     private var cameraDenied = false
+    private var single = false
 
     private val shots = ArrayList<File>()
     private lateinit var sessionDir: File
@@ -90,6 +91,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         target = intent.getStringExtra(ReviewActivity.EXTRA_TARGET)
+        single = intent.getBooleanExtra(EXTRA_SINGLE, false)
         sessionDir = File(DocStore.tmpDir(this), "scan_" + System.currentTimeMillis()).apply { mkdirs() }
         savedInstanceState?.getStringArrayList("shots")?.let { list -> shots.addAll(list.map { File(it) }.filter { it.exists() }) }
         savedInstanceState?.getString("dir")?.let { sessionDir = File(it).apply { mkdirs() } }
@@ -103,29 +105,31 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         container.addView(overlay, FrameLayout.LayoutParams(-1, -1))
 
         val top = hbox(10) {
-            addWrap(roundButton("Close") { finish() })
+            addWrap(roundButton("Close", R.drawable.ic_close) { finish() })
             addWeighted(View(context))
-            torchBtn = roundButton("Light off") { toggleTorch() }
+            torchBtn = roundButton("Light", R.drawable.ic_flash_off) { toggleTorch() }
             addWrap(torchBtn)
         }
         container.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
-        hint = label("Hold the page flat and fill the frame", 14f, color = Color.WHITE).apply {
+        hint = label(if (single) "Sign on plain white paper, then fill the frame with your signature" else "Hold the page flat and fill the frame", 14f, color = Color.WHITE).apply {
             setShadowLayer(6f, 0f, 0f, Color.BLACK)
             gravity = Gravity.CENTER
         }
         val bottom = vbox(14) {
             addFill(hint, 6)
             addFill(hbox {
-                addWeighted(roundButton("Photos") { pickPhotos() })
+                addWeighted(roundButton("Photos", R.drawable.ic_photo_library) { pickPhotos() }.apply { if (single) visibility = View.INVISIBLE })
                 shutter = Button(context).apply {
                     text = ""
                     background = roundRect(Color.WHITE, dp(36).toFloat(), Ui.ACCENT, dp(5))
                     setOnClickListener { takePicture() }
                     contentDescription = "Take picture"
+                    pressMotion()
                 }
                 addView(shutter, LinearLayout.LayoutParams(dp(72), dp(72)).apply { marginStart = dp(16); marginEnd = dp(16) })
-                doneBtn = roundButton("Done") { finishScanning() }
+                doneBtn = roundButton("Done", R.drawable.ic_check) { finishScanning() }
+                if (single) doneBtn.visibility = View.INVISIBLE
                 addWeighted(doneBtn)
             })
         }
@@ -133,6 +137,11 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         setContentView(container)
         fitSystemBars()
         updateDone()
+        if (!single) tipOnce("camera", R.drawable.ic_document_scanner, "Scanning tips", listOf(
+            R.drawable.ic_crop_free to "A teal outline shows the page it found. Tap the round button to take it.",
+            R.drawable.ic_flash_on to "In dim light, turn on the light at the top.",
+            R.drawable.ic_check to "Take as many pages as you like, then tap Done to check them.",
+        ))
 
         orientation = object : OrientationEventListener(this) {
             override fun onOrientationChanged(o: Int) {
@@ -149,12 +158,17 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         outState.putString("dir", sessionDir.path)
     }
 
-    private fun roundButton(text: String, onClick: (View) -> Unit) = Button(this).apply {
+    private fun roundButton(text: String, icon: Int, onClick: (View) -> Unit) = Button(this).apply {
         this.text = text
         isAllCaps = false
+        val d = context.getDrawable(icon)!!.mutate()
+        d.setBounds(0, 0, dp(20), dp(20))
+        setCompoundDrawablesRelative(d, null, null, null)
+        compoundDrawablePadding = dp(6)
+        compoundDrawableTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
         setTextColor(Color.WHITE)
         textSize = 14f
-        stateListAnimator = null
+        pressMotion()
         background = roundRect(0x66000000, dp(20).toFloat())
         setPadding(dp(14), 0, dp(14), 0)
         minHeight = dp(40); minimumHeight = dp(40)
@@ -345,7 +359,10 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private fun toggleTorch() {
         torchOn = !torchOn
-        torchBtn.text = if (torchOn) "Light on" else "Light off"
+        val d = getDrawable(if (torchOn) R.drawable.ic_flash_on else R.drawable.ic_flash_off)!!.mutate()
+        d.setBounds(0, 0, dp(20), dp(20))
+        torchBtn.setCompoundDrawablesRelative(d, null, null, null)
+        torchBtn.contentDescription = if (torchOn) "Light on" else "Light off"
         cameraHandler?.post { repeatPreview() }
     }
 
@@ -389,6 +406,12 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
             img.close()
         }
         Ui.main.post {
+            if (single) {
+                // Taking one picture for a signature: hand it straight back.
+                setResult(RESULT_OK, Intent().putExtra(EXTRA_PHOTO, f.path))
+                finish()
+                return@post
+            }
             shots.add(f)
             capturing = false
             shutter.isEnabled = true
@@ -498,5 +521,11 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
                 postInvalidateOnAnimation()
             }
         }
+    }
+
+    companion object {
+        /** Take one picture and return its path, for making a signature from paper. */
+        const val EXTRA_SINGLE = "single_photo"
+        const val EXTRA_PHOTO = "photo"
     }
 }

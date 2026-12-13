@@ -58,9 +58,12 @@ class MainActivity : Activity() {
         }
         empty = vbox(32) {
             gravity = Gravity.CENTER
-            addWrap(ImageView(context).apply { setImageResource(R.drawable.ic_logo) ; layoutParams = LinearLayout.LayoutParams(dp(96), dp(96)) })
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ill_empty)
+                floatGently()
+            }, LinearLayout.LayoutParams(dp(220), dp(165)).apply { gravity = Gravity.CENTER_HORIZONTAL })
             addFill(label("No documents yet", 20f, bold = true).apply { gravity = Gravity.CENTER }, 8)
-            addFill(label("Scan paper with your camera, or bring in PDFs and photos. Everything stays on this phone.", 15f, color = Ui.subtext(context)).apply { gravity = Gravity.CENTER })
+            addFill(label("Tap Scan to photograph paper, or Import to bring in PDFs and photos. Everything stays on this phone.", 15f, color = Ui.subtext(context)).apply { gravity = Gravity.CENTER })
         }
         frame.addView(list, FrameLayout.LayoutParams(-1, -1))
         frame.addView(empty, FrameLayout.LayoutParams(-1, -1))
@@ -70,20 +73,25 @@ class MainActivity : Activity() {
             setBackgroundColor(Ui.card(context))
             mergeLabel = label("Tap files in the order to merge them")
             addWeighted(mergeLabel)
-            addWrap(pill("Cancel") { endSelect() }, 4)
-            addWrap(pill("Merge", filled = true) { mergeSelected() }, 4)
+            addWrap(pill("Cancel", icon = R.drawable.ic_close) { endSelect() }, 4)
+            addWrap(pill("Merge", filled = true, icon = R.drawable.ic_merge) { mergeSelected() }, 4)
             visibility = View.GONE
         }
         root.addFill(mergeBar)
 
         val bottom = hbox(12) {
             setBackgroundColor(Ui.card(context))
-            addWeighted(pill("Import") { startActivityForResult(Imports.pickIntent(), Imports.REQ_PICK) }, 1f, 4)
-            addWeighted(pill("Scan", filled = true) { startActivity(Intent(context, CameraActivity::class.java)) }, 1.4f, 4)
+            addWeighted(pill("Import", icon = R.drawable.ic_upload_file) { startActivityForResult(Imports.pickIntent(), Imports.REQ_PICK) }, 1f, 4)
+            addWeighted(pill("Scan", filled = true, icon = R.drawable.ic_document_scanner) { startActivity(Intent(context, CameraActivity::class.java)) }, 1.4f, 4)
         }
         root.addFill(bottom)
+        root.smoothChanges()
         setContentView(root)
         fitSystemBars()
+        list.riseIn()
+        // The short tour, the very first time the app opens.
+        if (savedInstanceState == null && intent?.action == Intent.ACTION_MAIN && !WelcomeActivity.done(this))
+            startActivity(Intent(this, WelcomeActivity::class.java))
         // After the system restarts the app, the incoming files were already imported.
         if (savedInstanceState == null) handleIncoming(intent)
     }
@@ -104,14 +112,21 @@ class MainActivity : Activity() {
         adapter.notifyDataSetChanged()
         empty.visibility = if (docs.isEmpty()) View.VISIBLE else View.GONE
         updateMergeLabel()
+        if (docs.isNotEmpty() && WelcomeActivity.done(this)) tipOnce("main", R.drawable.ic_description, "Your documents", listOf(
+            R.drawable.ic_touch_app to "Tap a document to open it, arrange its pages, fill it in or sign it.",
+            R.drawable.ic_more_vert to "Tap the three dots, or press and hold, to share, rename, compress or delete.",
+            R.drawable.ic_merge to "The merge button at the top joins files in the order you tap them.",
+        ))
     }
 
     // ---------- Menus ----------
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 1, 0, "Sort")
-        menu.add(0, 2, 0, "Merge files")
-        menu.add(0, 3, 0, "About")
+        menu.add(0, 2, 0, "Merge files").withIcon(this, R.drawable.ic_merge)
+        menu.add(0, 1, 1, "Sort")
+        menu.add(0, 4, 2, "Show the tour")
+        menu.add(0, 5, 3, "Show tips again")
+        menu.add(0, 3, 4, "About")
         return true
     }
 
@@ -124,6 +139,8 @@ class MainActivity : Activity() {
             }
             2 -> startSelect()
             3 -> startActivity(Intent(this, AboutActivity::class.java))
+            4 -> startActivity(Intent(this, WelcomeActivity::class.java))
+            5 -> { Tips.resetAll(this); toast("Tips will show again on each screen."); refresh() }
         }
         return true
     }
@@ -139,23 +156,24 @@ class MainActivity : Activity() {
     }
 
     private fun docMenu(f: File) {
-        val actions = listOf("Open", "Share", "Save to phone", "Rename", "Compress", "Duplicate", "Delete")
-        choose(f.nameWithoutExtension, actions) { which ->
-            when (which) {
-                0 -> DocumentActivity.open(this, f)
-                1 -> ShareProvider.share(this, listOf(f))
-                2 -> { pendingExport = f; startActivityForResult(Imports.exportIntent(f.name), Imports.REQ_EXPORT) }
-                3 -> ask("Rename", f.nameWithoutExtension, ok = "Rename") { n ->
+        actionSheet(f.nameWithoutExtension, listOf(
+            SheetItem(R.drawable.ic_picture_as_pdf, "Open") { DocumentActivity.open(this, f) },
+            SheetItem(R.drawable.ic_share, "Share") { ShareProvider.share(this, listOf(f)) },
+            SheetItem(R.drawable.ic_download, "Save to phone") { pendingExport = f; startActivityForResult(Imports.exportIntent(f.name), Imports.REQ_EXPORT) },
+            SheetItem(R.drawable.ic_edit, "Rename") {
+                ask("Rename", f.nameWithoutExtension, ok = "Rename") { n ->
                     if (DocStore.rename(this, f, n) == null) toast("A file with that name already exists.")
                     refresh()
                 }
-                4 -> compressDialog(this, f) { refresh() }
-                5 -> busy("Copying…", { val t = DocStore.newFile(this, f.nameWithoutExtension + " copy"); f.copyTo(t); t }) { refresh() }
-                6 -> confirm("Delete \"${f.nameWithoutExtension}\"?", "This removes it and its previews from StealthPDF. Copies you shared or saved elsewhere stay.", "Delete") {
+            },
+            SheetItem(R.drawable.ic_compress, "Make smaller (compress)") { compressDialog(this, f) { refresh() } },
+            SheetItem(R.drawable.ic_file_copy, "Duplicate") { busy("Copying…", { val t = DocStore.newFile(this, f.nameWithoutExtension + " copy"); f.copyTo(t); t }) { refresh() } },
+            SheetItem(R.drawable.ic_delete, "Delete", danger = true) {
+                confirm("Delete \"${f.nameWithoutExtension}\"?", "This removes it and its previews from StealthPDF. Copies you shared or saved elsewhere stay.", "Delete") {
                     f.delete(); DocStore.forgetCaches(this, f); refresh()
                 }
-            }
-        }
+            },
+        ))
     }
 
     // ---------- Merge ----------
@@ -301,6 +319,14 @@ class MainActivity : Activity() {
                 }
                 addWeighted(texts)
                 addWrap(CheckBox(context).apply { tag = "check"; isClickable = false; isFocusable = false })
+                addView(android.widget.ImageButton(context).apply {
+                    tag = "more"
+                    setImageResource(R.drawable.ic_more_vert)
+                    imageTintList = android.content.res.ColorStateList.valueOf(Ui.subtext(context))
+                    background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33808080), null, null)
+                    contentDescription = "More for this document"
+                    isFocusable = false // keeps the row itself tappable
+                }, LinearLayout.LayoutParams(dp(44), dp(44)))
             }
             val f = docs[position]
             row.setPadding(dp(10), dp(10), dp(10), dp(10))
@@ -310,13 +336,19 @@ class MainActivity : Activity() {
             val check = row.findViewWithTag<CheckBox>("check")
             check.visibility = if (selecting) View.VISIBLE else View.GONE
             check.isChecked = f in selected
+            val more = row.findViewWithTag<View>("more")
+            more.visibility = if (selecting) View.GONE else View.VISIBLE
+            more.setOnClickListener { docMenu(f) }
             val thumb = row.findViewWithTag<ImageView>("thumb")
             val key = f.path + f.lastModified()
-            thumb.setTag(R.id.thumb_key, key)
-            thumb.setImageBitmap(null)
-            Ui.worker.execute {
-                val b: Bitmap? = PdfPages.thumbnail(f, cacheDir, dp(54) * 2)
-                Ui.main.post { if (thumb.getTag(R.id.thumb_key) == key) thumb.setImageBitmap(b) }
+            // Rebinding the same file keeps its picture, so refreshes don't flicker.
+            if (thumb.getTag(R.id.thumb_key) != key || thumb.drawable == null) {
+                thumb.setTag(R.id.thumb_key, key)
+                thumb.setImageBitmap(null)
+                Ui.worker.execute {
+                    val b: Bitmap? = PdfPages.thumbnail(f, cacheDir, dp(54) * 2)
+                    Ui.main.post { if (thumb.getTag(R.id.thumb_key) == key) { thumb.setImageBitmap(b); thumb.fadeIn() } }
+                }
             }
             return row.also { it.layoutParams = android.widget.AbsListView.LayoutParams(-1, -2) }
         }

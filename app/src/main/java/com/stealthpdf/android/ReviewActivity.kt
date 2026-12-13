@@ -70,7 +70,7 @@ class ReviewActivity : Activity() {
         // Filters.
         val filters = hbox(6) {
             for (f in ScanFilter.values()) {
-                val b = darkPill(f.label) { setFilter(f) }
+                val b = darkPill(f.label, if (f == ScanFilter.AUTO) R.drawable.ic_auto_fix_high else 0) { setFilter(f) }
                 filterButtons[f] = b
                 addWrap(b, 3)
             }
@@ -79,34 +79,49 @@ class ReviewActivity : Activity() {
 
         // Page tools.
         val tools = hbox(6) {
-            addWeighted(darkPill("‹") { go(index - 1) }, 0.6f, 3)
-            modeBtn = darkPill("Show result") { toggleMode() }
+            addWeighted(darkPill("", R.drawable.ic_chevron_left) { go(index - 1) }.apply { contentDescription = "Previous page" }, 0.6f, 3)
+            modeBtn = darkPill("Show result", R.drawable.ic_visibility) { toggleMode() }
             addWeighted(modeBtn, 1.4f, 3)
-            addWeighted(darkPill("Turn") { turn() }, 1f, 3)
-            addWeighted(darkPill("›") { go(index + 1) }, 0.6f, 3)
+            addWeighted(darkPill("Turn", R.drawable.ic_rotate_right) { turn() }, 1f, 3)
+            addWeighted(darkPill("", R.drawable.ic_chevron_right) { go(index + 1) }.apply { contentDescription = "Next page" }, 0.6f, 3)
         }
         root.addFill(tools)
 
         val bottom = hbox(10) {
             counter = label("", 14f, color = Color.WHITE)
             addWeighted(counter)
-            addWrap(pill(if (target != null) "Add to PDF" else "Save PDF", filled = true) { save() })
+            addWrap(pill(if (target != null) "Add to PDF" else "Save PDF", filled = true,
+                icon = if (target != null) R.drawable.ic_add else R.drawable.ic_picture_as_pdf) { save() })
         }
         root.addFill(bottom)
         setContentView(root)
         fitSystemBars()
         go(index)
+        tipOnce("review", R.drawable.ic_auto_fix_high, "Check your pages", listOf(
+            R.drawable.ic_crop_free to "Drag the round corners if the page edges are off.",
+            R.drawable.ic_auto_fix_high to "Auto picks color, gray or black and white for each page. Tap another look to change it.",
+            R.drawable.ic_visibility to "Show result previews the cleaned page before you save.",
+        ))
     }
 
-    private fun darkPill(text: String, onClick: (View) -> Unit) = Button(this).apply {
+    private fun darkPill(text: String, icon: Int = 0, onClick: (View) -> Unit) = PillButton(this).apply {
         this.text = text
         isAllCaps = false
         textSize = 14f
+        setSingleLine()
         setTextColor(Color.WHITE)
-        stateListAnimator = null
+        pressMotion()
         background = roundRect(0xFF2A3033.toInt(), dp(20).toFloat())
         minHeight = dp(40); minimumHeight = dp(40)
-        setPadding(dp(14), 0, dp(14), 0)
+        basePad = dp(12)
+        setPadding(basePad, 0, basePad, 0)
+        if (icon != 0) {
+            val d = context.getDrawable(icon)!!.mutate()
+            d.setBounds(0, 0, dp(20), dp(20))
+            setCompoundDrawablesRelative(d, null, null, null)
+            compoundDrawablePadding = if (text.isEmpty()) 0 else dp(6)
+            compoundDrawableTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+        }
         setOnClickListener(onClick)
     }
 
@@ -140,9 +155,9 @@ class ReviewActivity : Activity() {
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 1, 0, "Use whole photo")
-        menu.add(0, 2, 0, "Find edges again")
-        menu.add(0, 3, 0, "Remove this page")
+        menu.add(0, 3, 0, "Remove this page").withIcon(this, R.drawable.ic_delete)
+        menu.add(0, 1, 1, "Use whole photo")
+        menu.add(0, 2, 2, "Find edges again")
         menu.add(0, 4, 0, "Same look for all pages")
         return true
     }
@@ -225,6 +240,7 @@ class ReviewActivity : Activity() {
 
     private fun applyMode() {
         modeBtn.text = if (showResult) "Edit corners" else "Show result"
+        modeBtn.setCompoundDrawablesRelative(getDrawable(if (showResult) R.drawable.ic_crop_free else R.drawable.ic_visibility)!!.mutate().apply { setBounds(0, 0, dp(20), dp(20)) }, null, null, null)
         crop.visibility = if (showResult) View.GONE else View.VISIBLE
         result.visibility = if (showResult) View.VISIBLE else View.GONE
         if (showResult) refreshResult()

@@ -401,6 +401,8 @@ object PdfOps {
         class Text(page: Int, val u: Float, val v: Float, val text: String, val sizePt: Float, val color: Int) : Mark(page)
         /** A picture (signature) placed in displayed page points, top-left origin. */
         class Picture(page: Int, val u: Float, val v: Float, val w: Float, val h: Float, val file: File) : Mark(page)
+        /** A line already on the page, retyped. [paper] is the page colour, used where old words can only be covered. */
+        class Replace(page: Int, val change: PdfText.Change, val paper: Int) : Mark(page)
     }
 
     /**
@@ -413,6 +415,21 @@ object PdfOps {
         val problems = ArrayList<String>()
         DocStore.replaceAtomically(file) { tmp ->
             open(file, password).use { doc ->
+                // Retyped lines first, while the page is exactly as it was shown.
+                for ((pageIdx, rs) in marks.filterIsInstance<Mark.Replace>().groupBy { it.page }) {
+                    val page = doc.getPage(pageIdx)
+                    val drawn = try {
+                        PdfText.remove(doc, pageIdx, rs.map { it.change }, problems)
+                    } catch (e: Exception) {
+                        problems.add("The text changes on page ${pageIdx + 1} couldn't be made. The rest was saved.")
+                        continue
+                    }
+                    if (drawn.isEmpty()) continue
+                    val paper = rs.associate { it.change to it.paper }
+                    PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                        for (d in drawn) drawReplacement(doc, page, cs, d, paper[d.change] ?: Color.WHITE, problems)
+                    }
+                }
                 val form = doc.documentCatalog.acroForm
                 if (form != null && values.isNotEmpty()) {
                     for ((name, value) in values) {
@@ -433,7 +450,7 @@ object PdfOps {
                         problems.add("The form couldn't be locked; its fields stay editable.")
                     }
                 }
-                for ((pageIdx, pageMarks) in marks.groupBy { it.page }) {
+                for ((pageIdx, pageMarks) in marks.filter { it !is Mark.Replace }.groupBy { it.page }) {
                     val page = doc.getPage(pageIdx)
                     PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
                         for (m in pageMarks) drawMark(doc, page, cs, m)
@@ -522,7 +539,47 @@ object PdfOps {
                 bmp.recycle()
                 drawPicture(page, cs, img, m.u, m.v, m.w, m.h, theta)
             }
+            is Mark.Replace -> Unit // drawn by drawReplacement
         }
+    }
+
+    /** Draws a retyped line where the old one was. */
+    private fun drawReplacement(doc: PDDocument, page: PDPage, cs: PDPageContentStream, d: PdfText.Drawn, paper: Int, problems: MutableList<String>) {
+        val r = d.run
+        val theta = Math.toRadians((((page.rotation % 360) + 360) % 360).toDouble())
+        if (r.cover) {
+            // These letters can't be taken out, so the page colour goes over them.
+            problems.add("“${r.text.take(40)}” was covered, not removed: it's part of the page's picture or a fixed drawing, so the old words are still in the file underneath.")
+            val (x0, y0) = toUserSpace(page, r.box[0] - 0.5f, r.box[1] - 0.5f)
+            val (x1, y1) = toUserSpace(page, r.box[2] + 0.5f, r.box[3] + 0.5f)
+            cs.setNonStrokingColor(Color.red(paper), Color.green(paper), Color.blue(paper))
+            cs.addRect(minOf(x0, x1), minOf(y0, y1), kotlin.math.abs(x1 - x0), kotlin.math.abs(y1 - y0))
+            cs.fill()
+        }
+        val text = d.change.newText
+        if (text.isEmpty()) return
+        val rgb = r.rgb
+        val font = d.font
+        if (font != null) {
+            var inText = false
+            try {
+                cs.beginText(); inText = true
+                cs.setFont(font, PdfText.userSize(r))
+                cs.setNonStrokingColor((rgb shr 16) and 0xFF, (rgb shr 8) and 0xFF, rgb and 0xFF)
+                cs.setTextMatrix(PdfText.matrixFor(r))
+                cs.showText(text)
+                cs.endText(); inText = false
+                if (!d.usedOwnFont) problems.add("“${text.take(40)}” uses ${font.name}, the closest standard font, because the page's own font isn't in the file or lacks some of those letters.")
+                return
+            } catch (e: Exception) {
+                if (inText) runCatching { cs.endText() }
+            }
+        }
+        // No font can show these letters, so Android draws them as a sharp picture.
+        val (bmp, wPt, hPt, ascentPt) = renderText(text, r.size, 0xFF000000.toInt() or rgb)
+        val img = LosslessFactory.createFromImage(doc, bmp)
+        bmp.recycle()
+        drawPicture(page, cs, img, r.baseX, r.baseY - ascentPt, wPt, hPt, theta)
     }
 
     /** Draws [img] so it fills the on-screen rectangle (u, v, w, h) upright, whatever the page's turn. */

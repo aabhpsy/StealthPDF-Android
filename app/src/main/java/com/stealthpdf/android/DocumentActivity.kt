@@ -43,6 +43,16 @@ class DocumentActivity : Activity() {
     private val adapter = PageAdapter()
     private var cellWidth = 0
     private var pendingAction = 0
+    private var firstShow = true
+    private val needsChoice = ArrayList<View>()
+    private lateinit var undoBtn: View
+
+    // Dragging a page: where it started, where it is now, and the last finger position.
+    private var dragFrom = -1
+    private var dragTo = -1
+    private var dragY = 0f
+    private var dragX = 0f
+    private var edgeScroll = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,7 +67,7 @@ class DocumentActivity : Activity() {
         banner = hbox(12) {
             setBackgroundColor(0xFFFFF4D6.toInt())
             addWeighted(label("This PDF limits printing or copying. Saving any change removes those limits.", 14f, color = 0xFF5A4300.toInt()))
-            addWrap(pill("Remove limits") { removeLimits() })
+            addWrap(pill("Remove limits", icon = R.drawable.ic_lock_open) { removeLimits() })
             visibility = View.GONE
         }
         root.addFill(banner)
@@ -71,44 +81,54 @@ class DocumentActivity : Activity() {
             clipToPadding = false
             adapter = this@DocumentActivity.adapter
             onItemClickListener = AdapterView.OnItemClickListener { _, _, pos, _ -> onPageTap(pos) }
-            onItemLongClickListener = AdapterView.OnItemLongClickListener { _, _, pos, _ -> toggle(pos); true }
+            onItemLongClickListener = AdapterView.OnItemLongClickListener { _, v, pos, _ -> startDrag(v, pos); true }
+            setOnDragListener { _, e -> onDrag(e) }
         }
         root.addWeighted(grid)
         fitGrid()
 
-        selInfo = label("Tap a page to view it. Press and hold to choose pages.", 13f, color = Ui.subtext(this)).apply {
+        selInfo = label("", 13f, color = Ui.subtext(this)).apply {
             gravity = Gravity.CENTER; setPadding(dp(12), dp(6), dp(12), dp(2))
         }
         root.addFill(selInfo)
 
-        val tools = hbox(8) {
-            addWrap(pill("Turn") { turnSelected() }, 3)
-            addWrap(pill("Earlier") { moveSelected(-1) }, 3)
-            addWrap(pill("Later") { moveSelected(1) }, 3)
-            addWrap(pill("Delete") { deleteSelected() }, 3)
-            addWrap(pill("Copy to new PDF") { extractSelected() }, 3)
-            addWrap(pill("Select all") { selectAll() }, 3)
-            addWrap(pill("Undo") { plan.undo(); selected.clear(); changed() }, 3)
+        val tools = hbox(4) {
+            fun tool(icon: Int, text: String, choice: Boolean, go: () -> Unit) =
+                toolButton(icon, text) { go() }.also { addWrap(it); if (choice) needsChoice.add(it) }
+            tool(R.drawable.ic_rotate_right, "Turn", true) { turnSelected() }
+            tool(R.drawable.ic_chevron_left, "Earlier", true) { moveSelected(-1) }
+            tool(R.drawable.ic_chevron_right, "Later", true) { moveSelected(1) }
+            tool(R.drawable.ic_delete, "Delete", true) { deleteSelected() }
+            tool(R.drawable.ic_content_copy, "Copy out", true) { extractSelected() }
+            tool(R.drawable.ic_select_all, "Select all", false) { selectAll() }
+            undoBtn = tool(R.drawable.ic_undo, "Undo", false) { plan.undo(); selected.clear(); changed() }
         }
         root.addFill(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; setBackgroundColor(Ui.card(context)); addView(tools) })
 
         saveBar = hbox(10) {
             setBackgroundColor(Ui.card(context))
             addWeighted(label("Unsaved page changes", 14f))
-            addWrap(pill("Discard") { reload(force = true) }, 4)
-            addWrap(pill("Save", filled = true) { savePlan {} }, 4)
+            addWrap(pill("Discard", icon = R.drawable.ic_close) { reload(force = true) }, 4)
+            addWrap(pill("Save", filled = true, icon = R.drawable.ic_save) { savePlan {} }, 4)
             visibility = View.GONE
         }
         root.addFill(saveBar)
 
         val bottom = hbox(10) {
             setBackgroundColor(Ui.card(context))
-            addWeighted(pill("Fill & sign") { openEditor(selected.firstOrNull() ?: 0) }, 1f, 4)
-            addWeighted(pill("Share", filled = true) { withSaved { ShareProvider.share(this@DocumentActivity, listOf(file)) } }, 1f, 4)
+            addWeighted(pill("Fill & sign", icon = R.drawable.ic_signature) { openEditor(selected.firstOrNull() ?: 0) }, 1f, 4)
+            addWeighted(pill("Share", filled = true, icon = R.drawable.ic_share) { withSaved { ShareProvider.share(this@DocumentActivity, listOf(file)) } }, 1f, 4)
         }
         root.addFill(bottom)
+        root.smoothChanges()
         setContentView(root)
         fitSystemBars()
+        tipOnce("document", R.drawable.ic_grid_view, "Arrange your pages", listOf(
+            R.drawable.ic_touch_app to "Tap a page to see it up close, fill it in or sign it.",
+            R.drawable.ic_swipe to "Press and hold a page, then drag it to a new spot.",
+            R.drawable.ic_select_all to "Press and hold without moving to choose pages, then turn, delete or copy them out.",
+            R.drawable.ic_save to "Page changes wait for you to tap Save, and Undo steps back.",
+        ))
     }
 
     /** Two columns on phones, four on wide screens; redone when the screen turns. */
@@ -162,6 +182,7 @@ class DocumentActivity : Activity() {
                 plan = PagePlan(pages.count)
                 selected.clear()
                 changed()
+                if (firstShow) { firstShow = false; grid.riseIn() }
             }.onFailure { info("Couldn't open", it.friendly()); finish() }
         }
     }
@@ -169,10 +190,73 @@ class DocumentActivity : Activity() {
     private fun changed() {
         adapter.notifyDataSetChanged()
         saveBar.visibility = if (plan.isUnchanged) View.GONE else View.VISIBLE
+        for (v in needsChoice) v.isEnabled = selected.isNotEmpty()
+        undoBtn.isEnabled = plan.canUndo
         selInfo.text = when {
-            selected.isEmpty() -> "${plan.size} page${if (plan.size == 1) "" else "s"}. Tap to view, press and hold to choose."
-            else -> "${selected.size} chosen. Tap more pages, or use the buttons below."
+            selected.isEmpty() -> "${plan.size} page${if (plan.size == 1) "" else "s"}. Tap to view. Press and hold to choose, or hold and drag to move."
+            else -> "${selected.size} chosen. Tap more pages, or use the tools below."
         }
+    }
+
+    // ---------- Dragging pages into a new order ----------
+
+    private fun startDrag(v: View, pos: Int) {
+        if (dragFrom >= 0) return
+        dragFrom = pos
+        dragTo = pos
+        val shadow = View.DragShadowBuilder(v)
+        val started = v.startDragAndDrop(android.content.ClipData.newPlainText("page", ""), shadow, null, 0)
+        if (!started) { dragFrom = -1; toggle(pos); return }
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun onDrag(e: android.view.DragEvent): Boolean {
+        if (dragFrom < 0) return false
+        when (e.action) {
+            android.view.DragEvent.ACTION_DRAG_STARTED -> return true
+            android.view.DragEvent.ACTION_DRAG_LOCATION -> {
+                dragX = e.x; dragY = e.y
+                retarget()
+                val edge = dp(72)
+                val dir = when { dragY < edge -> -1; dragY > grid.height - edge -> 1; else -> 0 }
+                if (dir != edgeScroll) { edgeScroll = dir; if (dir != 0) grid.post(scroller) }
+            }
+            android.view.DragEvent.ACTION_DRAG_EXITED -> edgeScroll = 0
+            android.view.DragEvent.ACTION_DROP -> return true
+            android.view.DragEvent.ACTION_DRAG_ENDED -> finishDrag(e.result)
+        }
+        return true
+    }
+
+    /** Keeps scrolling while a dragged page is held near the top or bottom edge. */
+    private val scroller = object : Runnable {
+        override fun run() {
+            if (dragFrom < 0 || edgeScroll == 0) return
+            grid.scrollListBy(edgeScroll * dp(10))
+            retarget()
+            grid.postOnAnimation(this)
+        }
+    }
+
+    private fun retarget() {
+        val at = grid.pointToPosition(dragX.toInt(), dragY.toInt())
+        if (at != AdapterView.INVALID_POSITION && at != dragTo) {
+            dragTo = at
+            adapter.notifyDataSetChanged()
+        }
+    }
+
+    private fun finishDrag(dropped: Boolean) {
+        val from = dragFrom
+        val to = dragTo
+        dragFrom = -1; dragTo = -1; edgeScroll = 0
+        if (from < 0) return
+        // Let go outside the pages: nothing moves.
+        if (!dropped) { adapter.notifyDataSetChanged(); return }
+        if (to == from) { toggle(from); return } // held without moving: choose the page
+        plan.move(from, to)
+        selected.clear()
+        changed()
     }
 
     // ---------- Selection and page edits ----------
@@ -263,7 +347,7 @@ class DocumentActivity : Activity() {
     // ---------- Menu ----------
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 1, 0, "Add pages")
+        menu.add(0, 1, 0, "Add pages").withIcon(this, R.drawable.ic_add)
         menu.add(0, 2, 0, "Split")
         menu.add(0, 3, 0, "Compress")
         menu.add(0, 4, 0, "Save to phone")
@@ -304,16 +388,16 @@ class DocumentActivity : Activity() {
     }
 
     private fun addPages() {
-        choose("Add pages", listOf("Scan with camera", "Photos", "Another PDF")) { which ->
-            when (which) {
-                0 -> startActivity(Intent(this, CameraActivity::class.java).putExtra(ReviewActivity.EXTRA_TARGET, file.path))
-                1 -> { pendingAction = 1; startActivityForResult(Imports.pickIntent(imagesOnly = true), Imports.REQ_PICK) }
-                2 -> {
-                    pendingAction = 2
-                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf"), Imports.REQ_PICK)
-                }
-            }
-        }
+        actionSheet("Add pages", listOf(
+            SheetItem(R.drawable.ic_photo_camera, "Scan with camera") {
+                startActivity(Intent(this, CameraActivity::class.java).putExtra(ReviewActivity.EXTRA_TARGET, file.path))
+            },
+            SheetItem(R.drawable.ic_photo_library, "Photos") { pendingAction = 1; startActivityForResult(Imports.pickIntent(imagesOnly = true), Imports.REQ_PICK) },
+            SheetItem(R.drawable.ic_picture_as_pdf, "Another PDF") {
+                pendingAction = 2
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf"), Imports.REQ_PICK)
+            },
+        ))
     }
 
     @Deprecated("Framework API")
@@ -340,7 +424,7 @@ class DocumentActivity : Activity() {
 
     private fun split() {
         val count = plan.size
-        choose("Split \"${file.nameWithoutExtension}\"", listOf("Choose pages (like 1-3, 5)", "Every few pages", "Every page on its own")) { which ->
+        val pick = { which: Int ->
             when (which) {
                 0 -> ask("Which pages? ($count in total)", "1-${(count / 2).coerceAtLeast(1)}", numeric = true, ok = "Create") { text ->
                     val idx = PageRanges.parse(text, count)
@@ -355,6 +439,11 @@ class DocumentActivity : Activity() {
                 2 -> if (count < 2) toast("This PDF has only one page.") else runSplit(PageRanges.chunks(count, 1), null)
             }
         }
+        actionSheet("Split \"${file.nameWithoutExtension}\"", listOf(
+            SheetItem(R.drawable.ic_call_split, "Choose pages (like 1-3, 5)") { pick(0) },
+            SheetItem(R.drawable.ic_grid_view, "Every few pages") { pick(1) },
+            SheetItem(R.drawable.ic_description, "Every page on its own") { pick(2) },
+        ), note = "The original stays as it is.")
     }
 
     private fun runSplit(groups: List<List<Int>>, label: String?) {
@@ -404,18 +493,24 @@ class DocumentActivity : Activity() {
                 }
                 addView(num, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(8) })
             }
-            val ref = plan.list[position]
-            val chosen = position in selected
+            val ref = plan.list[plan.shownIndex(position, dragFrom, dragTo)]
+            val lifted = dragFrom >= 0 && position == dragTo
+            cell.alpha = if (lifted) 0.35f else 1f
+            val chosen = position in selected && dragFrom < 0
             cell.background = roundRect(Ui.card(ctx), dp(10).toFloat(), if (chosen) Ui.ACCENT else Ui.line(ctx), dp(if (chosen) 3 else 1))
             cell.findViewWithTag<TextView>("num").text = if (chosen) "✓ ${position + 1}" else "${position + 1}"
             val img = cell.findViewWithTag<ImageView>("img")
-            val key = "${ref.source}/${ref.rotation}/$loadedStamp"
+            val key = "${ref.source}/${ref.rotation}/$loadedStamp/$cellWidth"
+            if (img.getTag(R.id.thumb_key) == key && img.drawable != null) return cell
             img.setTag(R.id.thumb_key, key)
-            img.setImageBitmap(null)
             val pages = pdf ?: return cell
+            // Pages already drawn show at once, so dragging pages around stays smooth.
+            val ready = pages.cached(ref.source, cellWidth, ref.rotation)
+            img.setImageBitmap(ready)
+            if (ready != null) return cell
             Ui.worker.execute {
                 val b = runCatching { pages.render(ref.source, cellWidth, ref.rotation) }.getOrNull()
-                Ui.main.post { if (img.getTag(R.id.thumb_key) == key) img.setImageBitmap(b) }
+                Ui.main.post { if (img.getTag(R.id.thumb_key) == key) { img.setImageBitmap(b); img.fadeIn() } }
             }
             return cell
         }

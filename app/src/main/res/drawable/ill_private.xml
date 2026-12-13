@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made by tools/illustrations.py. Edit that script, not this file. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="240dp" android:height="180dp"
+    android:viewportWidth="240" android:viewportHeight="180">
+    <path android:fillColor="#E2F2EF" android:pathData="M42,92a78,78 0 1 0 156,0a78,78 0 1 0 -156,0z"/>
+    <path android:fillColor="#CFE9E4" android:pathData="M164,40a14,14 0 1 0 28,0a14,14 0 1 0 -28,0z"/>
+    <path android:fillColor="#CFE9E4" android:pathData="M43,150a9,9 0 1 0 18,0a9,9 0 1 0 -18,0z"/>
+    <path android:fillColor="#1E8C7E" android:pathData="M120,24L170,42V88C170,122 148,146 120,158C92,146 70,122 70,88V42Z"/>
+    <path android:fillColor="#22FFFFFF" android:pathData="M120,36L160,50V88C160,116 143,136 120,146Z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M107,86h26a5,5 0 0 1 5,5v20a5,5 0 0 1 -5,5h-26a5,5 0 0 1 -5,-5v-20a5,5 0 0 1 5,-5z"/>
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M108,86v-8a12,12 0 0 1 24,0v8"/>
+    <path android:fillColor="#1E8C7E" android:pathData="M116,99a4,4 0 1 0 8,0a4,4 0 1 0 -8,0z"/>
+    <path android:fillColor="#1E8C7E" android:pathData="M120,100h0a2,2 0 0 1 2,2v5a2,2 0 0 1 -2,2h-0a2,2 0 0 1 -2,-2v-5a2,2 0 0 1 2,-2z"/>
+    <path android:strokeColor="#C9D6D4" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M184,118a10,10 0 0 1 2,-20a13,13 0 0 1 24,4a8,8 0 0 1 0,16z"/>
+    <path android:strokeColor="#F2B544" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M182,92l32,34"/>
+    <path android:fillColor="#F2B544" android:pathData="M56,47Q57.4,52.6 63,54Q57.4,55.4 56,61Q54.6,55.4 49,54Q54.6,52.6 56,47z"/>
+</vector>
