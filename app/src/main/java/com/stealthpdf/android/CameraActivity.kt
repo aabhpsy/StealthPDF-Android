@@ -31,6 +31,7 @@ import android.view.TextureView
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.stealthpdf.core.EdgeDetector
@@ -53,6 +54,10 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
     private lateinit var doneBtn: Button
     private lateinit var torchBtn: Button
     private lateinit var hint: TextView
+    private lateinit var banner: LinearLayout
+    private lateinit var bannerText: TextView
+    private lateinit var thumb: ImageView
+    private var thumbToken = 0
     private lateinit var container: FrameLayout
 
     private var cameraThread: HandlerThread? = null
@@ -92,9 +97,15 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         super.onCreate(savedInstanceState)
         target = intent.getStringExtra(ReviewActivity.EXTRA_TARGET)
         single = intent.getBooleanExtra(EXTRA_SINGLE, false)
-        sessionDir = File(DocStore.tmpDir(this), "scan_" + System.currentTimeMillis()).apply { mkdirs() }
+        // A one-off signature photo isn't a scan, so it never shows up as an unsaved draft.
+        val prefix = if (single) "photo_" else ScanDrafts.PREFIX
+        sessionDir = savedInstanceState?.getString("dir")?.let { File(it) }
+            ?: File(DocStore.tmpDir(this), prefix + System.currentTimeMillis())
+        // Held before the folder exists, so the library never mistakes it for an empty draft.
+        if (!single) ScanDrafts.hold(sessionDir)
+        sessionDir.mkdirs()
+        if (!single) ScanDrafts.setTarget(sessionDir, target)
         savedInstanceState?.getStringArrayList("shots")?.let { list -> shots.addAll(list.map { File(it) }.filter { it.exists() }) }
-        savedInstanceState?.getString("dir")?.let { sessionDir = File(it).apply { mkdirs() } }
 
         counter = shots.size + (sessionDir.list()?.size ?: 0)
         container = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
@@ -105,12 +116,39 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         container.addView(overlay, FrameLayout.LayoutParams(-1, -1))
 
         val top = hbox(10) {
-            addWrap(roundButton("Close", R.drawable.ic_close) { finish() })
+            addWrap(roundButton("Close", R.drawable.ic_close) { confirmClose() })
             addWeighted(View(context))
             torchBtn = roundButton("Light", R.drawable.ic_flash_off) { toggleTorch() }
             addWrap(torchBtn)
         }
-        container.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+        // Says plainly where the pages go: one new PDF, or the file they are being added to.
+        thumb = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = roundRect(Color.WHITE, dp(4).toFloat())
+            clipToOutline = true
+            visibility = View.GONE
+            contentDescription = "Last page taken"
+        }
+        bannerText = label("", 14f, color = Color.WHITE).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+        banner = hbox(0) {
+            background = roundRect(0x99000000.toInt(), dp(18).toFloat())
+            setPadding(dp(8), dp(6), dp(14), dp(6))
+            gravity = Gravity.CENTER_VERTICAL
+            addView(thumb, LinearLayout.LayoutParams(dp(30), dp(40)).apply { marginEnd = dp(10) })
+            val icon = ImageView(context).apply {
+                setImageResource(R.drawable.ic_picture_as_pdf)
+                imageTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            }
+            addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) })
+            addWeighted(bannerText)
+            setOnClickListener { finishScanning() }
+            if (single) visibility = View.GONE
+        }
+        val topArea = vbox(10) {
+            addFill(top)
+            addView(banner, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(4) })
+        }
+        container.addView(topArea, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
         hint = label(if (single) "Sign on plain white paper, then fill the frame with your signature" else "Hold the page flat and fill the frame", 14f, color = Color.WHITE).apply {
             setShadowLayer(6f, 0f, 0f, Color.BLACK)
@@ -140,7 +178,8 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         if (!single) tipOnce("camera", R.drawable.ic_document_scanner, "Scanning tips", listOf(
             R.drawable.ic_crop_free to "A teal outline shows the page it found. Tap the round button to take it.",
             R.drawable.ic_flash_on to "In dim light, turn on the light at the top.",
-            R.drawable.ic_check to "Take as many pages as you like, then tap Done to check them.",
+            R.drawable.ic_picture_as_pdf to "Every page you take goes into the same PDF. The bar at the top counts them.",
+            R.drawable.ic_check to "Tap Done when you have them all. You'll check the pages, then save them in one go.",
         ))
 
         orientation = object : OrientationEventListener(this) {
@@ -195,7 +234,31 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         super.onPause()
     }
 
+    @Deprecated("Framework API")
+    override fun onBackPressed() = confirmClose()
+
+    /** Leaving with pages taken asks first, so a stray tap never throws scans away. */
+    private fun confirmClose() {
+        if (single || shots.isEmpty()) { finish(); return }
+        val n = shots.size
+        android.app.AlertDialog.Builder(this)
+            .setTitle(if (n == 1) "Save the page you took?" else "Save the $n pages you took?")
+            .setMessage(if (target != null) "They'll be added to \"${targetName()}\"." else "They'll go into one PDF.")
+            .setPositiveButton("Check and save") { _, _ -> finishScanning() }
+            .setNegativeButton("Discard") { _, _ -> ScanDrafts.discard(this, shots); shots.clear(); finish() }
+            .setNeutralButton("Keep scanning", null)
+            .show()
+    }
+
+    private fun targetName() = target?.let { File(it).nameWithoutExtension } ?: ""
+
     override fun onDestroy() {
+        if (!single) ScanDrafts.release(sessionDir)
+        if (!single && isFinishing) {
+            // Nothing taken: the empty folder isn't a draft.
+            if (shots.isEmpty() && sessionDir.list { _, n -> n.endsWith(".jpg") }.isNullOrEmpty()) sessionDir.deleteRecursively()
+        }
+        (thumb.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let { thumb.setImageDrawable(null); it.recycle() }
         detectExec.shutdownNow()
         super.onDestroy()
     }
@@ -393,6 +456,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private fun saveImage(r: ImageReader) {
         val img = r.acquireNextImage() ?: return
+        sessionDir.mkdirs()
         val f = File(sessionDir, "page_%03d.jpg".format(++counter))
         try {
             val buf = img.planes[0].buffer
@@ -400,7 +464,11 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
             buf.get(bytes)
             f.writeBytes(bytes)
         } catch (e: Exception) {
-            Ui.main.post { toast("Couldn't save the picture.") }
+            Ui.main.post {
+                capturing = false
+                shutter.isEnabled = true
+                toast("Couldn't save the picture. Try again.")
+            }
             return
         } finally {
             img.close()
@@ -420,10 +488,36 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     private fun updateDone() {
-        doneBtn.text = if (shots.isEmpty()) "Done" else "Done (${shots.size})"
-        doneBtn.isEnabled = shots.isNotEmpty()
-        doneBtn.alpha = if (shots.isEmpty()) 0.5f else 1f
-        if (shots.isNotEmpty()) hint.text = "Page ${shots.size} saved. Take the next one, or tap Done."
+        val n = shots.size
+        doneBtn.text = if (n == 0) "Done" else "Done ($n)"
+        doneBtn.isEnabled = n > 0
+        doneBtn.alpha = if (n == 0) 0.5f else 1f
+        if (n > 0) hint.text = "Page $n added. Take the next one, or tap Done to save them all."
+        if (single) return
+        val pages = if (n == 1) "1 page" else "$n pages"
+        bannerText.text = when {
+            target != null && n == 0 -> "Adding pages to \"${targetName()}\""
+            target != null -> "Adding to \"${targetName()}\" · $pages"
+            n == 0 -> "All pages go into one PDF"
+            else -> "One PDF · $pages"
+        }
+        banner.contentDescription = bannerText.text.toString() + if (n > 0) ". Tap to check and save." else ""
+        showLastThumb()
+    }
+
+    private fun showLastThumb() {
+        val last = shots.lastOrNull()
+        val token = ++thumbToken
+        if (last == null) { thumb.visibility = View.GONE; return }
+        background({ ScanProcessor.decodeUpright(last, dp(80)) }) { r ->
+            val bmp = r.getOrNull() ?: return@background
+            if (token != thumbToken) { bmp.recycle(); return@background }
+            val old = (thumb.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            thumb.setImageBitmap(bmp)
+            old?.recycle()
+            if (thumb.visibility != View.VISIBLE) { thumb.visibility = View.VISIBLE; thumb.alpha = 0f; thumb.animate().alpha(1f).setDuration(180).start() }
+            else { thumb.scaleX = 0.8f; thumb.scaleY = 0.8f; thumb.animate().scaleX(1f).scaleY(1f).setDuration(180).start() }
+        }
     }
 
     private fun finishScanning() {
@@ -447,7 +541,14 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
             val inc = r.getOrNull() ?: return@busy
             inc.leftOutNote()?.let { toast(it) }
             if (inc.images.isEmpty()) { toast("No photos were chosen."); return@busy }
-            ReviewActivity.start(this, shots + inc.images, target)
+            // Picked photos join this scan's folder, so an unsaved draft keeps them too.
+            val moved = inc.images.map { f ->
+                val dest = File(sessionDir, "page_%03d.jpg".format(++counter))
+                if (f.renameTo(dest)) dest else runCatching { f.copyTo(dest, overwrite = true); f.delete(); dest }.getOrDefault(f)
+            }
+            inc.images.firstOrNull()?.parentFile?.delete()
+            shots.addAll(moved)
+            ReviewActivity.start(this, shots.toList(), target)
             finish()
         }
     }

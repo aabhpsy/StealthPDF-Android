@@ -33,6 +33,9 @@ class ReviewActivity : Activity() {
     }
 
     private val pages = ArrayList<PageState>()
+    /** Every photo this screen was given, removed pages included, so all of them are tidied up. */
+    private val originals = ArrayList<File>()
+    private val heldDirs = HashSet<File>()
     private var index = 0
     private var target: File? = null
     private var preview: Bitmap? = null
@@ -53,7 +56,12 @@ class ReviewActivity : Activity() {
         target = intent.getStringExtra(EXTRA_TARGET)?.let { File(it) }?.takeIf { it.exists() }
         for (p in paths) File(p).takeIf { it.exists() }?.let { pages.add(PageState(it)) }
         if (pages.isEmpty()) { finish(); return }
+        originals.addAll(pages.map { it.photo })
         savedInstanceState?.let { restore(it) }
+        if (pages.isEmpty()) { finish(); return }
+        // While this screen is open its scan folders aren't offered as unsaved drafts.
+        for (o in originals) o.parentFile?.takeIf { it.name.startsWith(ScanDrafts.PREFIX) }?.let { heldDirs.add(it) }
+        heldDirs.forEach { ScanDrafts.hold(it) }
 
         actionBar?.setDisplayHomeAsUpEnabled(true)
         val root = vbox { setBackgroundColor(0xFF111416.toInt()) }
@@ -135,12 +143,14 @@ class ReviewActivity : Activity() {
             p.quad?.let { q -> outState.putDoubleArray("quad$i", q.corners.flatMap { listOf(it.x, it.y) }.toDoubleArray()) }
         }
         outState.putStringArray("photos", pages.map { it.photo.path }.toTypedArray())
+        outState.putStringArray("originals", originals.map { it.path }.toTypedArray())
     }
 
     private fun restore(b: Bundle) {
         val photos = b.getStringArray("photos")
         if (photos != null) { pages.clear(); photos.forEach { pages.add(PageState(File(it))) } }
-        index = b.getInt("index").coerceIn(0, pages.size - 1)
+        b.getStringArray("originals")?.let { o -> originals.clear(); originals.addAll(o.map { File(it) }) }
+        index = b.getInt("index")
         showResult = b.getBoolean("result")
         pages.forEachIndexed { i, p ->
             p.rotation = b.getInt("rot$i")
@@ -152,6 +162,10 @@ class ReviewActivity : Activity() {
                 )
             }
         }
+        // Photos discarded while the app was closed can't be shown or saved, so drop them.
+        val shown = pages.getOrNull(index)
+        pages.retainAll { it.photo.exists() }
+        index = pages.indexOf(shown).coerceAtLeast(0).coerceAtMost((pages.size - 1).coerceAtLeast(0))
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -176,12 +190,28 @@ class ReviewActivity : Activity() {
     @Deprecated("Framework API")
     override fun onBackPressed() = confirmLeave()
 
+    /** Leaving asks to save first; discarding is a separate, clearly named choice. */
     private fun confirmLeave() {
-        confirm("Leave without saving?", "The pages you scanned will be discarded.", "Discard") { finish() }
+        val n = pages.size
+        val t = target
+        android.app.AlertDialog.Builder(this)
+            .setTitle(when {
+                t != null -> if (n == 1) "Add this page to \"${t.nameWithoutExtension}\"?" else "Add these $n pages to \"${t.nameWithoutExtension}\"?"
+                n == 1 -> "Save this page as a PDF?"
+                else -> "Save these $n pages as one PDF?"
+            })
+            .setMessage("If you discard them, the pages you scanned are deleted.")
+            .setPositiveButton(if (t != null) "Add" else "Save") { _, _ -> save() }
+            .setNegativeButton("Discard") { _, _ -> ScanDrafts.discard(this, originals); finish() }
+            .setNeutralButton("Keep checking", null)
+            .show()
     }
 
     private fun removePage() {
-        if (pages.size == 1) { confirmLeave(); return }
+        if (pages.size == 1) {
+            confirm("Remove the only page?", "This discards the scan.", "Discard") { ScanDrafts.discard(this, originals); finish() }
+            return
+        }
         pages.removeAt(index)
         go(index.coerceAtMost(pages.size - 1))
     }
@@ -191,7 +221,7 @@ class ReviewActivity : Activity() {
         index = i
         val token = ++loadToken
         val p = pages[i]
-        counter.text = "Page ${i + 1} of ${pages.size}"
+        counter.text = if (pages.size > 1) "Page ${i + 1} of ${pages.size} · one PDF" else "1 page"
         actionBar?.title = if (pages.size > 1) "Check pages" else "Check page"
         highlightFilter(p.filter)
         spinner.visibility = View.VISIBLE
@@ -268,7 +298,8 @@ class ReviewActivity : Activity() {
     private fun save() {
         val t = target
         if (t != null) { writePdf(null) ; return }
-        ask("Name your PDF", DocStore.scanName(), ok = "Save") { name -> writePdf(name) }
+        val n = pages.size
+        ask(if (n == 1) "Save your page as a PDF" else "Save all $n pages as one PDF", DocStore.scanName(), hint = "Name", ok = "Save") { name -> writePdf(name) }
     }
 
     private fun writePdf(name: String?) {
@@ -288,8 +319,8 @@ class ReviewActivity : Activity() {
             out
         }) { r ->
             r.onSuccess { out ->
-                // The photos are no longer needed once the PDF exists.
-                pages.forEach { it.photo.delete() }
+                // The photos are no longer needed once the PDF exists, removed pages included.
+                ScanDrafts.discard(this, originals)
                 if (target == null) DocumentActivity.open(this, out)
                 finish()
             }.onFailure {
@@ -300,6 +331,7 @@ class ReviewActivity : Activity() {
     }
 
     override fun onDestroy() {
+        heldDirs.forEach { ScanDrafts.release(it) }
         if (::result.isInitialized) (result.tag as? Bitmap)?.recycle()
         if (::crop.isInitialized) crop.bitmap = null
         preview = null
