@@ -456,6 +456,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private fun saveImage(r: ImageReader) {
         val img = r.acquireNextImage() ?: return
+        sessionDir.mkdirs()
         val f = File(sessionDir, "page_%03d.jpg".format(++counter))
         try {
             val buf = img.planes[0].buffer
