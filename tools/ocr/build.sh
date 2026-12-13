@@ -9,8 +9,8 @@
 #   third_party/out/jniLibs/<abi>/   the engine's native libraries
 #   third_party/out/assets/tessdata/ eng.traineddata and nep.traineddata
 #
-# Needs bash 4 and GNU tools (Linux), cmake, and Android NDK 27.2.12479018 (set
-# ANDROID_NDK_HOME to it, or install it under ANDROID_HOME/ndk with sdkmanager).
+# Needs bash 4 and GNU tools (Linux), and from the Android SDK: NDK 27.2.12479018 and
+# CMake 3.22.1 (sdkmanager "ndk;27.2.12479018" "cmake;3.22.1").
 set -euo pipefail
 
 T4A_REPO="https://github.com/adaptech-cz/Tesseract4Android.git"
@@ -23,6 +23,9 @@ declare -A TESSDATA_SHA256=(
 ABIS=(arm64-v8a armeabi-v7a)
 # Newer NDKs dropped the cpu-features module that Tesseract4Android's build uses.
 NDK_VERSION="27.2.12479018"
+# CMake 4 dropped the AndroidNdkModules helper the engine's build also uses, so use the
+# Android SDK's own CMake, as Android Studio would.
+CMAKE_VERSION="3.22.1"
 MIN_API=24
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -57,6 +60,8 @@ fi
 [ -f "$NDK/build/cmake/android.toolchain.cmake" ] || {
   echo "Android NDK $NDK_VERSION not found. Install it with: sdkmanager \"ndk;$NDK_VERSION\"" >&2; exit 1; }
 echo "Using NDK $NDK"
+CMAKE="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/nonexistent}}/cmake/$CMAKE_VERSION/bin/cmake"
+[ -x "$CMAKE" ] || { echo "CMake $CMAKE_VERSION from the Android SDK not found. Install it with: sdkmanager \"cmake;$CMAKE_VERSION\"" >&2; exit 1; }
 STRIP="$(ls "$NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip 2>/dev/null | head -1 || true)"
 [ -x "$STRIP" ] || { echo "llvm-strip not found in the NDK." >&2; exit 1; }
 
@@ -76,13 +81,12 @@ if grep -q "BuildConfig" "$TBA"; then echo "Could not patch TessBaseAPI.java" >&
 # --- Native libraries ---
 for ABI in "${ABIS[@]}"; do
   B="$TP/build/$ABI"
-  cmake -S "$SRC/tesseract4android/src/main/cpp" -B "$B" \
+  "$CMAKE" -S "$SRC/tesseract4android/src/main/cpp" -B "$B" \
     -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$MIN_API" \
     -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
-    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_BUILD_TYPE=Release >/dev/null
-  cmake --build "$B" -j "$(nproc)" --target jpeg pngx leptonica tesseract
+  "$CMAKE" --build "$B" -j "$(nproc)" --target jpeg pngx leptonica tesseract
   mkdir -p "$OUT/jniLibs/$ABI"
   for L in jpeg pngx leptonica tesseract; do
     F="$(find "$B" -name "lib$L.so" | head -1)"

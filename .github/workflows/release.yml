@@ -69,9 +69,11 @@ jobs:
         if: steps.ocr-cache.outputs.cache-hit != 'true'
         run: |
           NDK_VERSION="$(sed -n 's/^NDK_VERSION="\(.*\)"$/\1/p' tools/ocr/build.sh)"
-          if [ ! -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
-          fi
+          CMAKE_VERSION="$(sed -n 's/^CMAKE_VERSION="\(.*\)"$/\1/p' tools/ocr/build.sh)"
+          NEED=""
+          [ -d "$ANDROID_HOME/ndk/$NDK_VERSION" ] || NEED="$NEED ndk;$NDK_VERSION"
+          [ -x "$ANDROID_HOME/cmake/$CMAKE_VERSION/bin/cmake" ] || NEED="$NEED cmake;$CMAKE_VERSION"
+          if [ -n "$NEED" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install $NEED >/dev/null; fi
           ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION" tools/ocr/build.sh
 
       - name: Build release APK and Play bundle
