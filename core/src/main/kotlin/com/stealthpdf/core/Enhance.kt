@@ -25,7 +25,7 @@ object Enhance {
     fun apply(pixels: IntArray, width: Int, height: Int, filter: ScanFilter): ScanFilter {
         if (filter == ScanFilter.ORIGINAL) return filter
         val bg = background(pixels, width, height)
-        val used = if (filter == ScanFilter.AUTO) classify(pixels, width, height, bg) else filter
+        val used = if (filter == ScanFilter.AUTO) classifyAtFixedSize(pixels, width, height, bg) else filter
         when (used) {
             ScanFilter.AUTO_COLOR -> { autoColor(pixels, bg); sharpen(pixels, width, height) }
             ScanFilter.GRAYSCALE -> { gray(pixels, bg); sharpen(pixels, width, height) }
@@ -33,6 +33,32 @@ object Enhance {
             else -> Unit
         }
         return used
+    }
+
+    /**
+     * Auto decides on a copy about 1000 pixels across, so the small preview and the full-size
+     * saved page come to the same answer.
+     */
+    private fun classifyAtFixedSize(pixels: IntArray, width: Int, height: Int, bg: FloatArray): ScanFilter {
+        val k = GrayImage.ceilDiv(max(width, height), 1000)
+        if (k <= 1) return classify(pixels, width, height, bg)
+        val dw = width / k
+        val dh = height / k
+        if (dw < 3 || dh < 3) return classify(pixels, width, height, bg)
+        val small = IntArray(dw * dh)
+        val n = k * k
+        for (y in 0 until dh) for (x in 0 until dw) {
+            var r = 0; var g = 0; var b = 0
+            for (yy in y * k until y * k + k) {
+                val row = yy * width
+                for (xx in x * k until x * k + k) {
+                    val p = pixels[row + xx]
+                    r += (p shr 16) and 0xFF; g += (p shr 8) and 0xFF; b += p and 0xFF
+                }
+            }
+            small[y * dw + x] = (0xFF shl 24) or ((r / n) shl 16) or ((g / n) shl 8) or (b / n)
+        }
+        return classify(small, dw, dh, background(small, dw, dh))
     }
 
     /**
@@ -95,21 +121,27 @@ object Enhance {
     /** A light unsharp mask on brightness, so text edges and thin lines stand out. */
     internal fun sharpen(pixels: IntArray, w: Int, h: Int, amount: Float = 0.6f) {
         if (w < 3 || h < 3) return
-        val l = FloatArray(pixels.size) { GrayImage.luma(pixels[it]).toFloat() }
+        // Three rows of the original brightness at a time, so big pages need little extra memory.
+        fun lumaRow(y: Int, into: FloatArray) { val row = y * w; for (x in 0 until w) into[x] = GrayImage.luma(pixels[row + x]).toFloat() }
+        var prev = FloatArray(w).also { lumaRow(0, it) }
+        var cur = FloatArray(w).also { lumaRow(1, it) }
+        var next = FloatArray(w)
         for (y in 1 until h - 1) {
+            lumaRow(y + 1, next)
             val row = y * w
             for (x in 1 until w - 1) {
-                val c = row + x
-                val blur = (l[c - w - 1] + l[c - w] + l[c - w + 1] + l[c - 1] + l[c] + l[c + 1] +
-                    l[c + w - 1] + l[c + w] + l[c + w + 1]) / 9f
-                val d = ((l[c] - blur) * amount).toInt()
+                val blur = (prev[x - 1] + prev[x] + prev[x + 1] + cur[x - 1] + cur[x] + cur[x + 1] +
+                    next[x - 1] + next[x] + next[x + 1]) / 9f
+                val d = ((cur[x] - blur) * amount).toInt()
                 if (d == 0) continue
+                val c = row + x
                 val p = pixels[c]
                 val r = (((p shr 16) and 0xFF) + d).coerceIn(0, 255)
                 val g = (((p shr 8) and 0xFF) + d).coerceIn(0, 255)
                 val b = ((p and 0xFF) + d).coerceIn(0, 255)
                 pixels[c] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             }
+            val t = prev; prev = cur; cur = next; next = t
         }
     }
 
