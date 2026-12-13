@@ -131,6 +131,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         }
         container.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(container)
+        fitSystemBars()
         updateDone()
 
         orientation = object : OrientationEventListener(this) {

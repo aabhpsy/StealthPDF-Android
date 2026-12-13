@@ -7,16 +7,25 @@ plugins {
 // (GitHub secrets). No signing key lives in this repository.
 val releaseStore = System.getenv("STEALTHPDF_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() }
 
+// The one place to change the version. Google Play also needs a whole number that grows with
+// every upload; it is worked out from this (1.2.3 becomes 10203).
+val appVersion = "0.1.0"
+val appVersionCode = appVersion.split(".").map { it.toInt() }.let { (major, minor, patch) ->
+    require(minor < 100 && patch < 100) { "Keep minor and patch below 100" }
+    major * 10000 + minor * 100 + patch
+}
+
 android {
     namespace = "com.stealthpdf.android"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.stealthpdf.android"
         minSdk = 24
-        targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Google Play asks new apps and updates to target Android 16 (API 36).
+        targetSdk = 36
+        versionCode = appVersionCode
+        versionName = appVersion
     }
 
     signingConfigs {

@@ -108,6 +108,7 @@ class DocumentActivity : Activity() {
         }
         root.addFill(bottom)
         setContentView(root)
+        fitSystemBars()
     }
 
     /** Two columns on phones, four on wide screens; redone when the screen turns. */

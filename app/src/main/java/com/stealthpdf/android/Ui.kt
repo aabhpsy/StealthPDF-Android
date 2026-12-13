@@ -198,3 +198,28 @@ fun Throwable.friendly(): String {
         else -> root.message?.takeIf { it.isNotBlank() } ?: root.javaClass.simpleName
     }
 }
+
+/**
+ * Android 15 and later draw every app edge to edge. Call this right after setContentView:
+ * it keeps the screen's content clear of the status bar, the navigation bar, a camera cutout
+ * and (unless [ime] is false) the keyboard. On older Android it does nothing, because the
+ * system already does this.
+ */
+fun Activity.fitSystemBars(ime: Boolean = true) {
+    if (android.os.Build.VERSION.SDK_INT < 35) return
+    val content = findViewById<View>(android.R.id.content) ?: return
+    if (actionBar != null) {
+        // The bar sits below the status bar; paint the strip behind the status bar to match it,
+        // and keep the page itself on the usual background.
+        window.decorView.setBackgroundColor(getColor(R.color.bar))
+        content.setBackgroundColor(Ui.surface(this))
+    }
+    content.setOnApplyWindowInsetsListener { v, insets ->
+        var types = android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout()
+        if (ime) types = types or android.view.WindowInsets.Type.ime()
+        val i = insets.getInsets(types)
+        v.setPadding(i.left, i.top, i.right, i.bottom)
+        android.view.WindowInsets.CONSUMED
+    }
+    content.requestApplyInsets()
+}

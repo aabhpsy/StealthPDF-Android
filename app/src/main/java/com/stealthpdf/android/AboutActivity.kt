@@ -35,6 +35,7 @@ class AboutActivity : Activity() {
             addFill(pill("Licenses") { licenses() }, 4)
         }
         setContentView(ScrollView(this).apply { setBackgroundColor(Ui.surface(context)); addView(box) })
+        fitSystemBars()
     }
 
     /** The full license and notice texts, bundled in the app so they work offline. */

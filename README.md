@@ -24,7 +24,10 @@ Everything stays on the phone. The only permission is the camera, for scanning.
 
 ## Download
 
-Test builds come from the CI workflow (the `StealthPDF-test-apk` artifact on each run).
+The latest test build from `main` downloads straight to a phone, no sign-in needed:
+[StealthPDF-test.apk](https://github.com/aabhpsy/StealthPDF-Android/releases/download/test-build/StealthPDF-test.apk)
+(from the [test-build](https://github.com/aabhpsy/StealthPDF-Android/releases/tag/test-build) pre-release).
+Each CI run also keeps it as the `StealthPDF-test-apk` artifact.
 Signed releases will appear on the [Releases](../../releases) page.
 
 Test builds show up as "StealthPDF Test" and install beside the real app, so they never touch

@@ -83,6 +83,8 @@ class PageEditActivity : Activity() {
         }
         root.addFill(bottom)
         setContentView(root)
+        // This screen pans for the keyboard itself.
+        fitSystemBars(ime = false)
         load()
     }
 
