@@ -403,6 +403,8 @@ object PdfOps {
         class Picture(page: Int, val u: Float, val v: Float, val w: Float, val h: Float, val file: File) : Mark(page)
         /** A line already on the page, retyped. [paper] is the page colour, used where old words can only be covered. */
         class Replace(page: Int, val change: PdfText.Change, val paper: Int) : Mark(page)
+        /** A rubber stamp placed in displayed page points, top-left origin. */
+        class Stamp(page: Int, val u: Float, val v: Float, val w: Float, val h: Float, val label: String, val date: String?, val color: Int) : Mark(page)
     }
 
     /**
@@ -535,6 +537,12 @@ object PdfOps {
             }
             is Mark.Picture -> {
                 val bmp = BitmapFactory.decodeFile(m.file.path) ?: return
+                val img = LosslessFactory.createFromImage(doc, bmp)
+                bmp.recycle()
+                drawPicture(page, cs, img, m.u, m.v, m.w, m.h, theta)
+            }
+            is Mark.Stamp -> {
+                val bmp = StampArt.bitmap(m.label, m.date, m.color, m.w, m.h)
                 val img = LosslessFactory.createFromImage(doc, bmp)
                 bmp.recycle()
                 drawPicture(page, cs, img, m.u, m.v, m.w, m.h, theta)

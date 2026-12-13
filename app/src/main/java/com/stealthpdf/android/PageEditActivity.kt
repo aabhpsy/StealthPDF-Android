@@ -34,8 +34,11 @@ class PageEditActivity : Activity() {
     sealed class EditMark(var page: Int, var x: Float, var y: Float) {
         /** [x],[y] is the top-left of the text box; [sizePt] is the font size in points. */
         class Text(page: Int, x: Float, y: Float, var text: String, var sizePt: Float, var color: Int) : EditMark(page, x, y)
-        /** [w],[h] are fractions of the page's width and height. */
-        class Sig(page: Int, x: Float, y: Float, var w: Float, var h: Float, val file: File) : EditMark(page, x, y)
+        /** A mark with a size; [w],[h] are fractions of the page's width and height. */
+        sealed class Boxed(page: Int, x: Float, y: Float, var w: Float, var h: Float) : EditMark(page, x, y)
+        class Sig(page: Int, x: Float, y: Float, w: Float, h: Float, val file: File) : Boxed(page, x, y, w, h)
+        /** A rubber stamp: bordered words, with today's date unless [date] is null. */
+        class Stamp(page: Int, x: Float, y: Float, w: Float, h: Float, var label: String, var color: Int, var date: String?) : Boxed(page, x, y, w, h)
         /** A line already on the page, retyped. [paper] is the page colour behind it. An empty [text] removes the line. */
         class Replace(page: Int, val run: PdfText.Run, var text: String, val paper: Int, x: Float, y: Float) : EditMark(page, x, y)
     }
@@ -79,16 +82,17 @@ class PageEditActivity : Activity() {
         root.addFill(nav)
         canvasView = PageCanvas()
         root.addWeighted(canvasView)
-        val hint = label("Tap a box to fill it. Drag text or a signature to move it, tap it for options.", 13f, color = Ui.subtext(this)).apply {
+        val hint = label("Tap a box to fill it. Drag what you add to move it, tap it for options.", 13f, color = Ui.subtext(this)).apply {
             gravity = Gravity.CENTER; setPadding(dp(12), dp(4), dp(12), dp(2))
         }
         root.addFill(hint)
         val bottom = hbox(10) {
             setBackgroundColor(Ui.card(context))
-            addWeighted(toolButton(R.drawable.ic_text_fields, "Add text") { addText() }, 1f, 2)
-            editBtn = toolButton(R.drawable.ic_edit, "Edit text") { toggleEditText() }
+            addWeighted(toolButton(R.drawable.ic_text_fields, "Add text") { addText() }.narrow(), 1f, 2)
+            editBtn = toolButton(R.drawable.ic_edit, "Edit text") { toggleEditText() }.narrow()
             addWeighted(editBtn, 1f, 2)
-            addWeighted(toolButton(R.drawable.ic_signature, "Sign") { sign() }, 1f, 2)
+            addWeighted(toolButton(R.drawable.ic_signature, "Sign") { sign() }.narrow(), 1f, 2)
+            addWeighted(toolButton(R.drawable.ic_approval, "Stamp") { stamp() }.narrow(), 1f, 2)
             addWeighted(pill("Save", filled = true, icon = R.drawable.ic_save) { save() }, 1.2f, 4)
         }
         root.addFill(bottom)
@@ -100,7 +104,8 @@ class PageEditActivity : Activity() {
             R.drawable.ic_touch_app to "Tap a shaded box to fill it in.",
             R.drawable.ic_text_fields to "Add text puts new words anywhere. Edit text changes words already on the page.",
             R.drawable.ic_signature to "Sign with your finger, or from a photo of your signature on paper.",
-            R.drawable.ic_swipe to "Drag text or a signature to move it. Pinch to zoom.",
+            R.drawable.ic_approval to "Stamp adds Approved, Paid, Draft and more, or your own words, with today's date.",
+            R.drawable.ic_swipe to "Drag text, a signature or a stamp to move it. Pinch to zoom.",
         ))
     }
 
@@ -240,6 +245,33 @@ class PageEditActivity : Activity() {
         canvasView.invalidate()
     }
 
+    private fun stamp() {
+        val items = StampArt.PRESETS.map { p ->
+            SheetItem(R.drawable.ic_approval, p.label.lowercase().replaceFirstChar { it.uppercase() }) { placeStamp(p.label, p.color) }
+        } + SheetItem(R.drawable.ic_edit, "Your own words") {
+            ask("Stamp words", "", hint = "For example: Checked by Aabhash", ok = "Add") { typed ->
+                val t = typed.replace('\n', ' ').trim().take(StampArt.MAX_LABEL)
+                if (t.isNotEmpty()) placeStamp(t.uppercase(), StampArt.RED)
+            }
+        }
+        actionSheet("Stamp", items, note = "Today's date is added. Tap a placed stamp to change it.")
+    }
+
+    private fun stampSize(m: EditMark.Stamp, width: Float) {
+        val (pw, ph) = pageSize(m.page)
+        m.w = width
+        m.h = width * pw / ph / StampArt.aspect(m.label, m.date)
+    }
+
+    private fun placeStamp(label: String, color: Int) {
+        val (cx, cy) = canvasView.visibleCenter()
+        val m = EditMark.Stamp(page, 0f, 0f, 0f, 0f, label, color, StampArt.today())
+        stampSize(m, if (label.length > 10) 0.42f else 0.3f)
+        m.x = (cx - m.w / 2).coerceIn(0f, max(0f, 1f - m.w)); m.y = (cy - m.h / 2).coerceIn(0f, max(0f, 1f - m.h))
+        marks.add(m); selected = m
+        canvasView.invalidate()
+    }
+
     private fun markOptions(m: EditMark) {
         when (m) {
             is EditMark.Text -> {
@@ -260,6 +292,24 @@ class PageEditActivity : Activity() {
                 },
                 SheetItem(R.drawable.ic_undo, "Undo this change") { marks.remove(m); selected = null; canvasView.invalidate() },
             ), note = "Was: ${m.run.text}")
+            is EditMark.Stamp -> {
+                val redraw = { stampSize(m, m.w); canvasView.invalidate() }
+                actionSheet("Stamp", listOf(
+                    SheetItem(R.drawable.ic_edit, "Change words") {
+                        ask("Stamp words", m.label, ok = "Done") { t ->
+                            val v = t.replace('\n', ' ').trim().take(StampArt.MAX_LABEL)
+                            if (v.isNotEmpty()) { m.label = v.uppercase(); redraw() }
+                        }
+                    },
+                    if (m.date != null) SheetItem(R.drawable.ic_close, "Remove the date") { m.date = null; redraw() }
+                    else SheetItem(R.drawable.ic_add, "Add today's date") { m.date = StampArt.today(); redraw() },
+                    SheetItem(R.drawable.ic_contrast, "Green") { m.color = StampArt.GREEN; redraw() },
+                    SheetItem(R.drawable.ic_contrast, "Blue") { m.color = StampArt.BLUE; redraw() },
+                    SheetItem(R.drawable.ic_contrast, "Red") { m.color = StampArt.RED; redraw() },
+                    SheetItem(R.drawable.ic_contrast, "Gray") { m.color = StampArt.GRAY; redraw() },
+                    SheetItem(R.drawable.ic_delete, "Remove", danger = true) { marks.remove(m); selected = null; canvasView.invalidate() },
+                ), note = "Drag the round handle to resize.")
+            }
             is EditMark.Sig -> actionSheet("Signature", listOf(
                 SheetItem(R.drawable.ic_delete, "Remove", danger = true) { marks.remove(m); runCatching { m.file.delete() }; selected = null; canvasView.invalidate() },
             ))
@@ -341,6 +391,7 @@ class PageEditActivity : Activity() {
                 // The PDF side anchors text at its baseline; ours is the box top.
                 is EditMark.Text -> PdfOps.Mark.Text(m.page, m.x * pw, m.y * ph + m.sizePt * 0.9f, m.text, m.sizePt, m.color)
                 is EditMark.Sig -> PdfOps.Mark.Picture(m.page, m.x * pw, m.y * ph, m.w * pw, m.h * ph, m.file)
+                is EditMark.Stamp -> PdfOps.Mark.Stamp(m.page, m.x * pw, m.y * ph, m.w * pw, m.h * ph, m.label, m.date, m.color)
                 is EditMark.Replace -> PdfOps.Mark.Replace(m.page, PdfText.Change(m.run.index, m.run.text, m.run.box, m.text), m.paper)
             }
         }
@@ -471,7 +522,7 @@ class PageEditActivity : Activity() {
             return RectF(l, t, l + w, t + textPaint.textSize * 1.15f)
         }
 
-        private fun sigBounds(m: EditMark.Sig) = RectF(sx(m.x), sy(m.y), sx(m.x + m.w), sy(m.y + m.h))
+        private fun sigBounds(m: EditMark.Boxed) = RectF(sx(m.x), sy(m.y), sx(m.x + m.w), sy(m.y + m.h))
 
         private fun runRect(r: PdfText.Run): RectF {
             val k = pxPerPt()
@@ -494,7 +545,7 @@ class PageEditActivity : Activity() {
 
         private fun boundsOf(m: EditMark) = when (m) {
             is EditMark.Text -> textBounds(m)
-            is EditMark.Sig -> sigBounds(m)
+            is EditMark.Boxed -> sigBounds(m)
             is EditMark.Replace -> replaceBounds(m)
         }
 
@@ -574,6 +625,7 @@ class PageEditActivity : Activity() {
                         canvas.drawText(m.text, r.left, r.top + textPaint.textSize * 0.9f, textPaint)
                     }
                     is EditMark.Sig -> sigBitmap(m.file)?.let { canvas.drawBitmap(it, null, sigBounds(m), paperPaint) }
+                    is EditMark.Stamp -> StampArt.draw(canvas, sigBounds(m), m.label, m.date, m.color)
                     is EditMark.Replace -> {
                         // A preview: the old words covered in the page colour, the new ones on the same line.
                         val old = runRect(m.run).apply { inset(-1f, -1f) }
@@ -589,7 +641,7 @@ class PageEditActivity : Activity() {
                 if (m === selected) {
                     val r = boundsOf(m).apply { inset(-dp(4).toFloat(), -dp(4).toFloat()) }
                     canvas.drawRect(r, selPaint)
-                    if (m is EditMark.Sig) canvas.drawCircle(r.right, r.bottom, dp(9).toFloat(), handlePaint)
+                    if (m is EditMark.Boxed) canvas.drawCircle(r.right, r.bottom, dp(9).toFloat(), handlePaint)
                 }
             }
         }
@@ -621,7 +673,7 @@ class PageEditActivity : Activity() {
                     val sel = selected
                     resizing = false
                     dragging = null
-                    if (sel is EditMark.Sig && sel.page == page) {
+                    if (sel is EditMark.Boxed && sel.page == page) {
                         val r = sigBounds(sel)
                         if (abs(e.x - r.right) < dp(28) && abs(e.y - r.bottom) < dp(28)) { resizing = true; dragging = sel }
                     }
@@ -638,7 +690,7 @@ class PageEditActivity : Activity() {
                     if (m != null) {
                         selected = m
                         val fdx = dx / pageRect.width(); val fdy = dy / pageRect.height()
-                        if (resizing && m is EditMark.Sig) {
+                        if (resizing && m is EditMark.Boxed) {
                             val ratio = m.h / m.w
                             m.w = (m.w + fdx).coerceIn(0.05f, max(0.05f, 1f - m.x))
                             m.h = m.w * ratio
@@ -657,6 +709,9 @@ class PageEditActivity : Activity() {
             return true
         }
     }
+
+    /** Five tools share one row on a narrow phone. */
+    private fun TextView.narrow() = apply { minWidth = 0; minimumWidth = 0; setPadding(dp(2), paddingTop, dp(2), paddingBottom) }
 
     /** A screen font that looks like the page's font, for the preview. */
     private fun typefaceFor(name: String): android.graphics.Typeface {
