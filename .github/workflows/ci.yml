@@ -52,19 +52,20 @@ jobs:
 
       # The offline OCR engine (Tesseract) is built from pinned sources once and cached;
       # later runs reuse it until tools/ocr/build.sh changes.
-      - name: Pick the NDK
-        id: ndk
-        run: |
-          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
-          echo "name=$(basename "$ANDROID_NDK_LATEST_HOME")" >> "$GITHUB_OUTPUT"
-
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: ocr-cache
         with:
           path: third_party/out
-          key: ocr-engine-${{ runner.os }}-${{ steps.ndk.outputs.name }}-${{ hashFiles('tools/ocr/build.sh') }}
+          key: ocr-engine-${{ runner.os }}-${{ hashFiles('tools/ocr/build.sh') }}
 
       - name: Build the OCR engine
-        run: tools/ocr/build.sh
+        if: steps.ocr-cache.outputs.cache-hit != 'true'
+        run: |
+          NDK_VERSION="$(sed -n 's/^NDK_VERSION="\(.*\)"$/\1/p' tools/ocr/build.sh)"
+          if [ ! -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
+          fi
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION" tools/ocr/build.sh
 
       - name: Engine tests, test APK and lint
         run: ./gradlew --no-daemon :core:test :app:assembleDebug :app:lintDebug

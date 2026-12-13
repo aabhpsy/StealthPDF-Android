@@ -156,7 +156,8 @@ object Ocr {
             input.use { DocStore.copyIn(it, copy, MAX_LANGUAGE_BYTES) }
             val api = TessBaseAPI()
             val works = try {
-                api.init(trial.path, code, TessBaseAPI.OEM_LSTM_ONLY) || api.init(trial.path, code)
+                // The same engine mode the reading uses, so a file that passes here also works there.
+                api.init(trial.path, code, TessBaseAPI.OEM_LSTM_ONLY)
             } catch (e: Exception) {
                 false
             } finally {
@@ -172,23 +173,31 @@ object Ocr {
     }
 
     /** Removes a language the user added. Built-in ones stay. */
-    fun remove(ctx: Context, code: String) = synchronized(RUN_LOCK) {
-        if (isBuiltIn(code) || !LANGUAGE_CODE.matches(code)) return@synchronized
+    fun remove(ctx: Context, code: String) {
+        if (isBuiltIn(code) || !LANGUAGE_CODE.matches(code)) return
         File(tessdata(ctx), "$code.traineddata").delete()
     }
 
     // ---------- Making a PDF searchable ----------
 
-    /** Lets the screen stop a run that is under way. */
+    /**
+     * Lets the screen stop a run that is under way. Only the flag is set here; the reading
+     * thread itself tells the engine to stop, so the engine is never touched from two threads.
+     */
     class Cancel {
         @Volatile var requested = false
             private set
-        @Volatile internal var api: TessBaseAPI? = null
-        fun request() {
-            requested = true
-            runCatching { api?.stop() }
-        }
+        fun request() { requested = true }
     }
+
+    private val running = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Whether a reading run is under way anywhere in the app. */
+    val isRunning: Boolean get() = running.get()
+
+    /** The engine is built for ARM phones and tablets, which is nearly all of them. */
+    val isSupported: Boolean
+        get() = android.os.Build.SUPPORTED_ABIS.any { it == "arm64-v8a" || it == "armeabi-v7a" }
 
     class CancelledException : Exception("Stopped")
 
@@ -204,7 +213,19 @@ object Ocr {
     fun makeSearchable(
         ctx: Context, file: File, langs: List<String>, cancel: Cancel,
         progress: (done: Float, page: Int, total: Int) -> Unit,
-    ): Result = synchronized(RUN_LOCK) {
+    ): Result {
+        if (!running.compareAndSet(false, true)) throw IllegalStateException("Text is already being read. Wait for it to finish.")
+        try {
+            return synchronized(RUN_LOCK) { read(ctx, file, langs, cancel, progress) }
+        } finally {
+            running.set(false)
+        }
+    }
+
+    private fun read(
+        ctx: Context, file: File, langs: List<String>, cancel: Cancel,
+        progress: (done: Float, page: Int, total: Int) -> Unit,
+    ): Result {
         require(langs.isNotEmpty()) { "Choose at least one language." }
         val have = installed(ctx)
         val missing = langs.filter { it !in have }
@@ -213,16 +234,20 @@ object Ocr {
         val pageTexts = ArrayList<String>()
         var pagesRead = 0
         var wordCount = 0
+        val stampBefore = file.lastModified() to file.length()
         PdfOps.open(file).use { doc ->
             val todo = pagesNeedingText(doc)
             val pagesWithText = doc.numberOfPages - todo.size
-            if (todo.isEmpty()) return@synchronized Result(0, pagesWithText, 0, "")
+            if (todo.isEmpty()) return Result(0, pagesWithText, 0, "")
 
             var currentPage = 0
+            var engine: TessBaseAPI? = null
+            // Called on this thread while a page is read, so stopping happens here too.
             val api = TessBaseAPI { pv ->
+                if (cancel.requested) engine?.stop()
                 progress((currentPage + pv.percent / 100f) / todo.size, currentPage + 1, todo.size)
             }
-            cancel.api = api
+            engine = api
             try {
                 if (!api.init(dataRoot(ctx).path, langs.joinToString("+"), TessBaseAPI.OEM_LSTM_ONLY)) {
                     throw IllegalStateException("The text reader couldn't start with these languages.")
@@ -261,15 +286,19 @@ object Ocr {
                     }
                 }
             } finally {
-                cancel.api = null
+                engine = null
                 api.recycle()
             }
             progress(1f, todo.size, todo.size)
             if (wordCount > 0) {
+                // Something else saved this PDF meanwhile (an edit on another screen): keep that.
+                if (file.lastModified() to file.length() != stampBefore) {
+                    throw IllegalStateException("This PDF was changed while its text was being read, so the text wasn't added. Try again.")
+                }
                 if (doc.isEncrypted) doc.setAllSecurityToBeRemoved(true)
                 DocStore.replaceAtomically(file) { tmp -> doc.save(tmp) }
             }
-            Result(pagesRead, pagesWithText, wordCount, pageTexts.joinToString("\n\n"))
+            return Result(pagesRead, pagesWithText, wordCount, pageTexts.joinToString("\n\n"))
         }
     }
 
@@ -311,6 +340,7 @@ object Ocr {
 
     /** Runs recognition and collects each word with its box, in reading order. */
     private fun readWords(api: TessBaseAPI, cancel: Cancel): List<Word> {
+        if (cancel.requested) return emptyList()
         // The hOCR call is the one the engine can stop part way through.
         api.getHOCRText(0)
         if (cancel.requested) return emptyList()

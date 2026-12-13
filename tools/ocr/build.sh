@@ -9,7 +9,8 @@
 #   third_party/out/jniLibs/<abi>/   the engine's native libraries
 #   third_party/out/assets/tessdata/ eng.traineddata and nep.traineddata
 #
-# Needs the Android NDK (ANDROID_NDK_HOME, or the newest NDK under ANDROID_HOME/ndk) and cmake.
+# Needs bash 4 and GNU tools (Linux), cmake, and Android NDK 27.2.12479018 (set
+# ANDROID_NDK_HOME to it, or install it under ANDROID_HOME/ndk with sdkmanager).
 set -euo pipefail
 
 T4A_REPO="https://github.com/adaptech-cz/Tesseract4Android.git"
@@ -20,6 +21,8 @@ declare -A TESSDATA_SHA256=(
   [nep]="280ba9450b4f21afbf5985e0de87857b75a972577c50ef0603c141ddde4f1cb8"
 )
 ABIS=(arm64-v8a armeabi-v7a)
+# Newer NDKs dropped the cpu-features module that Tesseract4Android's build uses.
+NDK_VERSION="27.2.12479018"
 MIN_API=24
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -38,7 +41,8 @@ fi
 if [ ! -d "$SRC/.git" ] || [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" != "$T4A_COMMIT" ]; then
   rm -rf "$SRC"
   mkdir -p "$SRC"
-  git -C "$SRC" init -q
+  # The upstream repository uses SHA-1 ids, whatever this machine's default is.
+  git -C "$SRC" init -q --object-format=sha1
   git -C "$SRC" fetch -q --depth 1 "$T4A_REPO" "$T4A_COMMIT"
   git -C "$SRC" checkout -q --detach FETCH_HEAD
 fi
@@ -47,11 +51,11 @@ GOT="$(git -C "$SRC" rev-parse HEAD)"
 
 # --- NDK ---
 NDK="${ANDROID_NDK_HOME:-}"
-if [ -z "$NDK" ] || [ ! -f "$NDK/build/cmake/android.toolchain.cmake" ]; then
-  NDK="$( (ls -d "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/nonexistent}}"/ndk/*/ 2>/dev/null || true) | sort -V | tail -1)"
-  NDK="${NDK%/}"
+if [ -z "$NDK" ] || [ "$(basename "$NDK")" != "$NDK_VERSION" ]; then
+  NDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/nonexistent}}/ndk/$NDK_VERSION"
 fi
-[ -f "$NDK/build/cmake/android.toolchain.cmake" ] || { echo "Android NDK not found. Set ANDROID_NDK_HOME." >&2; exit 1; }
+[ -f "$NDK/build/cmake/android.toolchain.cmake" ] || {
+  echo "Android NDK $NDK_VERSION not found. Install it with: sdkmanager \"ndk;$NDK_VERSION\"" >&2; exit 1; }
 echo "Using NDK $NDK"
 STRIP="$(ls "$NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip 2>/dev/null | head -1 || true)"
 [ -x "$STRIP" ] || { echo "llvm-strip not found in the NDK." >&2; exit 1; }
@@ -88,10 +92,10 @@ for ABI in "${ABIS[@]}"; do
 done
 
 # --- Built-in language data ---
-for LANG in "${!TESSDATA_SHA256[@]}"; do
-  F="$OUT/assets/tessdata/$LANG.traineddata"
-  curl -fsSL --retry 3 -o "$F" "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/$TESSDATA_COMMIT/$LANG.traineddata"
-  echo "${TESSDATA_SHA256[$LANG]}  $F" | sha256sum -c --quiet - || { echo "$LANG.traineddata hash mismatch" >&2; exit 1; }
+for CODE in "${!TESSDATA_SHA256[@]}"; do
+  F="$OUT/assets/tessdata/$CODE.traineddata"
+  curl -fsSL --retry 3 -o "$F" "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/$TESSDATA_COMMIT/$CODE.traineddata"
+  echo "${TESSDATA_SHA256[$CODE]}  $F" | sha256sum -c --quiet - || { echo "$CODE.traineddata hash mismatch" >&2; exit 1; }
 done
 
 echo "$WANT_STAMP" > "$STAMP"

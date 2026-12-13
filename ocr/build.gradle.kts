@@ -39,11 +39,19 @@ dependencies {
     compileOnly("androidx.annotation:annotation:1.3.0")
 }
 
+// The build script writes its own SHA-256 into .stamp, so a changed script (new engine
+// commit or language files) means the build in third_party/out is out of date.
 val checkOcrEngine by tasks.registering {
     val stamp = ocrOut.resolve(".stamp")
+    val script = rootProject.file("tools/ocr/build.sh")
     doLast {
         if (!stamp.exists()) {
             throw GradleException("The OCR engine is not built yet. Run tools/ocr/build.sh first.")
+        }
+        val want = java.security.MessageDigest.getInstance("SHA-256").digest(script.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        if (stamp.readText().trim() != want) {
+            throw GradleException("The OCR engine in third_party/out is out of date. Run tools/ocr/build.sh again.")
         }
     }
 }

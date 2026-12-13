@@ -25,10 +25,18 @@ object OcrScreen {
     const val REQ_LANGUAGE = 4103
 
     private const val DOWNLOAD_PAGE = "https://github.com/tesseract-ocr/tessdata_fast"
-    private const val MAX_COPY_CHARS = 400_000
+    private const val MAX_COPY_CHARS = 100_000
 
     /** Opens the language choice, then reads the PDF. [onSaved] runs after the file changed. */
     fun start(act: Activity, file: File, restricted: Boolean, preselect: String? = null, onSaved: () -> Unit) {
+        if (!Ocr.isSupported) {
+            act.info("Not on this device", "The text reader is built for ARM phones and tablets, and this device isn't one.")
+            return
+        }
+        if (Ocr.isRunning) {
+            act.info("Still reading", "Text is still being read from a PDF. Wait for it to finish, then try again.")
+            return
+        }
         act.busy("Getting the text reader ready…", { Ocr.prepare(act.applicationContext) }) { r ->
             r.onSuccess { chooseLanguages(act, file, restricted, preselect, onSaved) }
                 .onFailure { act.info("Couldn't start the text reader", it.friendly()) }
@@ -125,6 +133,7 @@ object OcrScreen {
 
     /** Called with the file the user picked after "Add a language". */
     fun onLanguagePicked(act: Activity, uri: Uri, file: File, restricted: Boolean, onSaved: () -> Unit) {
+        if (!Ocr.isSupported || Ocr.isRunning) { start(act, file, restricted, null, onSaved); return }
         act.busy("Checking the language file…", { Ocr.importLanguage(act.applicationContext, uri) }) { r ->
             r.onSuccess { code ->
                 act.toast("${Ocr.displayName(code)} added.")
@@ -208,9 +217,12 @@ object OcrScreen {
     private fun copy(act: Activity, text: String) {
         val cm = act.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val cut = text.length > MAX_COPY_CHARS
-        cm.setPrimaryClip(ClipData.newPlainText("Text from PDF", if (cut) text.take(MAX_COPY_CHARS) else text))
+        val ok = runCatching {
+            cm.setPrimaryClip(ClipData.newPlainText("Text from PDF", if (cut) text.take(MAX_COPY_CHARS) else text))
+        }.isSuccess
         // Android 13 and later show their own "copied" note.
-        if (cut) act.toast("Copied the first part. The text was too long to copy all at once.")
+        if (!ok) act.toast("The text couldn't be copied. Select it in the PDF instead.")
+        else if (cut) act.toast("Copied the first part. The text was too long to copy all at once.")
         else if (Build.VERSION.SDK_INT < 33) act.toast("Text copied.")
     }
 }
