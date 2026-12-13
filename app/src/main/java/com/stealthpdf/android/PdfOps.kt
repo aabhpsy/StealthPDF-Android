@@ -549,6 +549,7 @@ object PdfOps {
         val theta = Math.toRadians((((page.rotation % 360) + 360) % 360).toDouble())
         if (r.cover) {
             // These letters can't be taken out, so the page colour goes over them.
+            problems.add("“${r.text.take(40)}” was covered, not removed: it's part of the page's picture or a fixed drawing, so the old words are still in the file underneath.")
             val (x0, y0) = toUserSpace(page, r.box[0] - 0.5f, r.box[1] - 0.5f)
             val (x1, y1) = toUserSpace(page, r.box[2] + 0.5f, r.box[3] + 0.5f)
             cs.setNonStrokingColor(Color.red(paper), Color.green(paper), Color.blue(paper))

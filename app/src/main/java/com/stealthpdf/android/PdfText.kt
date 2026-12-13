@@ -29,10 +29,11 @@ import kotlin.math.min
 /**
  * Finds lines of text already on a page and changes them.
  *
- * A line is found from the page's own drawing commands. Changing it removes those
- * commands' letters for real (they don't stay hidden in the file) and draws the new
- * words in the same place, in the page's own font when it has every letter, or else
- * in the closest standard font.
+ * A line is found from the page's own drawing commands. Changing it takes those
+ * commands' letters out of the page (along with any copy of the words kept for
+ * screen readers) and draws the new words in the same place, in the page's own font
+ * when it has every letter, or else in the closest standard font. Lines inside a
+ * fixed drawing, or words that are part of a scanned picture, can only be covered.
  */
 object PdfText {
 
@@ -57,7 +58,10 @@ object PdfText {
         internal val origin: FloatArray, // user space x, y
         internal val dir: FloatArray,    // unit vector along the baseline, user space
         internal val up: FloatArray,     // unit vector up, user space
-    )
+    ) {
+        /** A copy for the screen, without links into the document it came from. */
+        fun forScreen() = Run(index, text, box, baseX, baseY, size, rgb, fontLabel, cover, emptySet(), null, origin, dir, up)
+    }
 
     private class Glyph(
         val op: Int, val ch: String, val x0: Float, val y0: Float, val x1: Float,
@@ -107,6 +111,7 @@ object PdfText {
         }
 
         override fun showGlyph(trm: Matrix, font: PDFont?, code: Int, unicode: String?, displacement: Vector) {
+            if (glyphs.size >= MAX_GLYPHS) return
             val op = if (depth >= 1 && topName in SHOW_OPS) count else -1
             val mode = runCatching { graphicsState.textState.renderingMode }.getOrNull()
             val visible = mode != RenderingMode.NEITHER && mode != RenderingMode.NEITHER_CLIP
@@ -125,7 +130,9 @@ object PdfText {
             val (dx1, dy1) = toDisplay(ex, ey)
             val (dux, duy) = toDisplay(ox + upx, oy + upy)
             // Offered only when it reads left to right, upright, on screen.
-            val flat = size > 0.5f && dx1 >= dx0 - 0.01f && abs(dy1 - dy0) <= 0.05f * size && (dy0 - duy) > 0.8f * size && abs(dux - dx0) < 0.3f * size
+            // Type 3 and vertical fonts don't measure the usual way, so their lines aren't offered.
+            val plain = font != null && font !is PDType3Font && !font.isVertical
+            val flat = plain && size > 0.5f && dx1 >= dx0 - 0.01f && abs(dy1 - dy0) <= 0.05f * size && (dy0 - duy) > 0.8f * size && abs(dux - dx0) < 0.3f * size
             glyphs.add(Glyph(op, unicode ?: "�", dx0, dy0, dx1, size, font, rgb, visible, flat,
                 floatArrayOf(ox, oy), floatArrayOf(dirx, diry), floatArrayOf(upx / max(size, 1e-6f), upy / max(size, 1e-6f))))
         }
@@ -143,6 +150,8 @@ object PdfText {
     }
 
     private val SHOW_OPS = setOf("Tj", "TJ", "'", "\"")
+    /** Enough for any real page; a page built to stall the app stops here. */
+    private const val MAX_GLYPHS = 60_000
 
     private class Scanned(val runs: List<Run>, val shows: Map<Int, ShowOp>)
 
@@ -217,9 +226,11 @@ object PdfText {
         // The same words drawn twice in one place (a common way to fake bold) show as one line.
         // Changing that line takes out both drawings.
         val kept = ArrayList<Run>()
+        val byText = HashMap<String, MutableList<Int>>()
         for (r in out) {
-            val i = kept.indexOfFirst { it.text == r.text && overlap(it.box, r.box) > 0.8f }
-            if (i < 0) { kept.add(r); continue }
+            val same = byText.getOrPut(r.text) { ArrayList() }
+            val i = same.firstOrNull { overlap(kept[it].box, r.box) > 0.8f } ?: -1
+            if (i < 0) { same.add(kept.size); kept.add(r); continue }
             val k = kept[i]
             kept[i] = Run(k.index, k.text, k.box, k.baseX, k.baseY, k.size, k.rgb, k.fontLabel, k.cover || r.cover, k.ops + r.ops, k.font, k.origin, k.dir, k.up)
         }
@@ -268,6 +279,8 @@ object PdfText {
         return drawn
     }
 
+    private val DROP = Any()
+
     private fun sameBox(a: FloatArray, b: FloatArray) = (0..3).all { abs(a[it] - b[it]) < 1f }
 
     private fun rewrite(doc: PDDocument, page: PDPage, remove: Set<Int>, shows: Map<Int, ShowOp>) {
@@ -276,12 +289,22 @@ object PdfText {
         val tokens = parser.tokens
         val out = ArrayList<Any>(tokens.size)
         val pending = ArrayList<Any>()
+        // Open marked-content sections (index of the BDC operator in out, or -1 for BMC).
+        val open = ArrayList<Int>()
+        val strip = HashSet<Int>()
         var count = -1
         for (t in tokens) {
             if (t !is Operator) { pending.add(t); continue }
             count++
             val show = shows[count]
+            when (t.name) {
+                "BDC" -> { out.addAll(pending); out.add(t); pending.clear(); open.add(out.size - 1); continue }
+                "BMC" -> open.add(-1)
+                "EMC" -> if (open.isNotEmpty()) open.removeAt(open.size - 1)
+            }
             if (count in remove && show != null && t.name == show.name) {
+                // Sections around removed words may carry a copy of them for screen readers; those go too.
+                open.filter { it >= 0 }.forEach { strip.add(it) }
                 // Keep the pen where it was: same move, no letters.
                 val k = show.fontSize * show.hScale
                 val n = if (abs(k) > 1e-6f) -show.advance * 1000f / k else 0f
@@ -298,6 +321,11 @@ object PdfText {
             pending.clear()
         }
         out.addAll(pending)
+        // A stripped "/Tag props BDC" becomes "/Tag BMC": same section, no stored words.
+        for (i in strip) {
+            if (i >= 2 && out[i - 2] is COSName) { out[i - 1] = DROP; out[i] = Operator.getOperator("BMC") }
+        }
+        out.removeAll { it === DROP }
         val stream = PDStream(doc)
         stream.createOutputStream(COSName.FLATE_DECODE).use { ContentStreamWriter(it).writeTokens(out) }
         page.setContents(stream)
@@ -308,6 +336,7 @@ object PdfText {
         if (f is PDType3Font || !f.isEmbedded || f.isDamaged) return false
         val bytes = f.encode(text)
         val input = ByteArrayInputStream(bytes)
+        val sb = StringBuilder()
         while (input.available() > 0) {
             val code = f.readCode(input)
             val ok = when (f) {
@@ -316,8 +345,10 @@ object PdfText {
                 else -> false
             }
             if (!ok) return false
+            sb.append(f.toUnicode(code) ?: return false)
         }
-        true
+        // The codes must read back as the typed letters, or the wrong glyphs would show.
+        sb.toString() == text
     }.getOrDefault(false)
 
     /** The closest of the fonts every PDF reader has, or null if none can show [text]. */

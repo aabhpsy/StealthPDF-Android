@@ -95,7 +95,7 @@ class SignatureImportActivity : Activity() {
     }
 
     override fun onDestroy() {
-        src?.recycle()
+        // src is left to the garbage collector: a preview job may still be reading it.
         if (isFinishing) photo?.delete()
         super.onDestroy()
     }
@@ -155,7 +155,6 @@ class SignatureImportActivity : Activity() {
             r.onSuccess { (bmp, q) ->
                 if (photo != null && photo != f) photo?.delete()
                 photo = f
-                src?.recycle()
                 src = bmp
                 crop.bitmap = bmp
                 crop.quad = q
@@ -185,7 +184,11 @@ class SignatureImportActivity : Activity() {
         val q = crop.quad ?: return
         val g = ++generation
         val chosen = ink
-        Ui.worker.execute {
+        // Wait a moment while the corners are still moving, and skip work that's already out of date.
+        Ui.main.postDelayed({
+            if (g != generation || isDestroyed) return@postDelayed
+            Ui.worker.execute {
+            if (g != generation) return@execute
             val out = runCatching { cleaned(bmp, q, chosen, 900) }.getOrNull()
             Ui.main.post {
                 if (g != generation || isDestroyed) { out?.recycle(); return@post }
@@ -195,7 +198,8 @@ class SignatureImportActivity : Activity() {
                 note.text = if (out == null) "No signature found in the frame. Move the corners around the ink." else ""
                 saveBtn.isEnabled = out != null
             }
-        }
+            }
+        }, 80)
     }
 
     private fun cleaned(bmp: Bitmap, q: Quad, k: SignatureClean.Ink, maxSide: Int): Bitmap? {

@@ -223,7 +223,7 @@ class DocumentActivity : Activity() {
             }
             android.view.DragEvent.ACTION_DRAG_EXITED -> edgeScroll = 0
             android.view.DragEvent.ACTION_DROP -> return true
-            android.view.DragEvent.ACTION_DRAG_ENDED -> finishDrag()
+            android.view.DragEvent.ACTION_DRAG_ENDED -> finishDrag(e.result)
         }
         return true
     }
@@ -246,11 +246,13 @@ class DocumentActivity : Activity() {
         }
     }
 
-    private fun finishDrag() {
+    private fun finishDrag(dropped: Boolean) {
         val from = dragFrom
         val to = dragTo
         dragFrom = -1; dragTo = -1; edgeScroll = 0
         if (from < 0) return
+        // Let go outside the pages: nothing moves.
+        if (!dropped) { adapter.notifyDataSetChanged(); return }
         if (to == from) { toggle(from); return } // held without moving: choose the page
         plan.move(from, to)
         selected.clear()

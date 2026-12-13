@@ -150,13 +150,23 @@ fun View.fadeIn(ms: Long = 180) {
 
 /** A slow, small float for an illustration on an empty screen. */
 fun View.floatGently() {
-    ObjectAnimator.ofFloat(this, View.TRANSLATION_Y, -context.dp(5).toFloat(), context.dp(5).toFloat()).apply {
+    val anim = ObjectAnimator.ofFloat(this, View.TRANSLATION_Y, -context.dp(5).toFloat(), context.dp(5).toFloat()).apply {
         duration = 2600
         repeatMode = ValueAnimator.REVERSE
         repeatCount = ValueAnimator.INFINITE
         interpolator = android.view.animation.AccelerateDecelerateInterpolator()
-        start()
     }
+    // Runs only while the view is on screen, so a hidden or closed screen costs nothing.
+    fun sync() {
+        val show = isAttachedToWindow && isShown
+        if (show && !anim.isStarted) anim.start() else if (!show && anim.isStarted) anim.cancel()
+    }
+    addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) = sync()
+        override fun onViewDetachedFromWindow(v: View) { anim.cancel() }
+    })
+    viewTreeObserver.addOnGlobalLayoutListener { sync() }
+    sync()
 }
 
 // ---------- First-time tips ----------

@@ -54,6 +54,7 @@ class PageEditActivity : Activity() {
     private var pendingSig: File? = null
     private var editMode = false
     private val runs = HashMap<Int, List<PdfText.Run>>()
+    private val runsFailed = HashSet<Int>()
     private lateinit var pageLabel: TextView
 
     private val dirty get() = values.isNotEmpty() || marks.isNotEmpty()
@@ -255,7 +256,7 @@ class PageEditActivity : Activity() {
             }
             is EditMark.Replace -> actionSheet("Changed text", listOf(
                 SheetItem(R.drawable.ic_edit, "Change again") {
-                    ask("Change text", m.text, hint = "Leave empty to remove this line", ok = "Done") { m.text = it.replace('\n', ' ').trimEnd(); canvasView.invalidate() }
+                    ask("Change text", m.text, hint = if (m.run.cover) "Leave empty to cover this line" else "Leave empty to remove this line", ok = "Done") { m.text = it.replace('\n', ' ').trimEnd(); canvasView.invalidate() }
                 },
                 SheetItem(R.drawable.ic_undo, "Undo this change") { marks.remove(m); selected = null; canvasView.invalidate() },
             ), note = "Was: ${m.run.text}")
@@ -284,14 +285,16 @@ class PageEditActivity : Activity() {
     private fun loadRuns() {
         val p = page
         if (runs.containsKey(p)) { afterRuns(p); return }
-        background({ PdfOps.open(file).use { PdfText.runs(it, p) } }) { r ->
+        background({ PdfOps.open(file).use { d -> PdfText.runs(d, p).map { it.forScreen() } } }) { r ->
             runs[p] = r.getOrElse { emptyList() }
+            if (r.isFailure) runsFailed.add(p)
             if (p == page && editMode) afterRuns(p)
         }
     }
 
     private fun afterRuns(p: Int) {
         canvasView.invalidate()
+        if (p in runsFailed) { toast("The text on this page couldn't be read for editing. Add text still works."); return }
         if (runs[p].isNullOrEmpty()) {
             toast("No typed text found on this page. If it's a scan, use Add text instead.")
             return
@@ -305,7 +308,8 @@ class PageEditActivity : Activity() {
 
     private fun editRun(r: PdfText.Run, paper: Int) {
         val (pw, ph) = pageSize()
-        ask("Change text", r.text, hint = "Leave empty to remove this line", ok = "Done") { typed ->
+        if (r.cover) toast("This line is part of the page's picture or a fixed drawing. Your words go on top and the old ones are covered, not removed from the file.")
+        ask("Change text", r.text, hint = if (r.cover) "Leave empty to cover this line" else "Leave empty to remove this line", ok = "Done") { typed ->
             val t = typed.replace('\n', ' ').trimEnd()
             if (t == r.text) return@ask
             val m = EditMark.Replace(page, r, t, paper, r.box[0] / pw, r.box[1] / ph)
