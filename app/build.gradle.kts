@@ -29,8 +29,10 @@ android {
     }
 
     signingConfigs {
-        // Test builds use the build machine's own throwaway debug key (made fresh on each
-        // CI run), so nobody can sign an "update" for an installed test build.
+        // Test builds use the build machine's own throwaway debug key. The published test build
+        // is then signed again in CI with a fixed test key kept only as repository secrets
+        // (see .github/workflows/ci.yml), so it updates in place. That key signs only the
+        // separate "StealthPDF Test" app (.test package), never a release.
         if (releaseStore != null) {
             create("release") {
                 storeFile = releaseStore
