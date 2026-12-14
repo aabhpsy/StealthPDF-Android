@@ -61,6 +61,7 @@ class DocumentActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        routeBack()
         val path = intent.getStringExtra(EXTRA_PATH)
         val f = path?.let { File(it) }
         // Only files inside the app's own library can be opened here.

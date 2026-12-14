@@ -1,6 +1,7 @@
 package com.stealthpdf.android
 
 import android.app.Activity
+import android.os.Build
 import android.app.AlertDialog
 import android.content.Context
 import android.content.res.Configuration
@@ -259,4 +260,16 @@ fun Activity.fitSystemBars(ime: Boolean = true) {
         android.view.WindowInsets.CONSUMED
     }
     content.requestApplyInsets()
+}
+
+/**
+ * Sends Back (the button, the gesture and predictive back on Android 13 and later) to the
+ * screen's own onBackPressed, so a screen with unsaved work can ask before it closes.
+ */
+fun Activity.routeBack() {
+    if (Build.VERSION.SDK_INT >= 33) {
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+            @Suppress("DEPRECATION") onBackPressed()
+        }
+    }
 }

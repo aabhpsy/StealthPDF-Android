@@ -42,6 +42,7 @@ class WelcomeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        routeBack()
         index = savedInstanceState?.getInt("index") ?: 0
         val root = vbox(24) {
             setBackgroundColor(Ui.surface(context))

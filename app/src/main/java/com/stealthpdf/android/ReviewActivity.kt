@@ -52,6 +52,7 @@ class ReviewActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        routeBack()
         val paths = intent.getStringArrayExtra(EXTRA_IMAGES) ?: emptyArray()
         target = intent.getStringExtra(EXTRA_TARGET)?.let { File(it) }?.takeIf { it.exists() }
         for (p in paths) File(p).takeIf { it.exists() }?.let { pages.add(PageState(it)) }

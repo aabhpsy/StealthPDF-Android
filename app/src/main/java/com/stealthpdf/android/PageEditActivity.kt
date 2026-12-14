@@ -75,6 +75,7 @@ class PageEditActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        routeBack()
         val f = intent.getStringExtra(DocumentActivity.EXTRA_PATH)?.let { File(it) }
         if (f == null || !f.exists() || f.canonicalFile.parentFile != DocStore.dir(this).canonicalFile) { finish(); return }
         file = f
@@ -531,7 +532,7 @@ class PageEditActivity : Activity() {
 
     private fun leave() {
         // Kept changes are still coming back; leaving now would throw them away.
-        if (keptPending) return
+        if (keptPending) { toast("Bringing your changes back…"); return }
         if (!dirty) { finish(); return }
         AlertDialog.Builder(this).setTitle("Save your changes?")
             .setPositiveButton("Save") { _, _ -> save() }

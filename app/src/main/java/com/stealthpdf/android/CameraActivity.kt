@@ -95,6 +95,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        routeBack()
         target = intent.getStringExtra(ReviewActivity.EXTRA_TARGET)
         single = intent.getBooleanExtra(EXTRA_SINGLE, false)
         // A one-off signature photo isn't a scan, so it never shows up as an unsaved draft.
