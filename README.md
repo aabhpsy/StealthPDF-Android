@@ -39,8 +39,9 @@ Each CI run also keeps it as the `StealthPDF-test-apk` artifact.
 Signed releases will appear on the [Releases](../../releases) page.
 
 Test builds show up as "StealthPDF Test" and install beside the real app, so they never touch
-its files. Each CI run signs its test APK with a fresh throwaway key, so to try a newer test
-build, uninstall the older one first. Test builds are debuggable, so use a signed release for
+its files. The published test build is signed with one fixed test key (kept only as repository
+secrets, used for nothing else), so a newer test build installs over the older one and keeps its
+documents. Builds from pull requests keep a fresh throwaway key. Test builds are debuggable, so use a signed release for
 real documents. Releases use a separate private key kept in GitHub secrets.
 
 Third-party licenses are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and

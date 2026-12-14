@@ -119,14 +119,44 @@ jobs:
           name: StealthPDF-test-apk
           path: apk
 
+      # Test builds published here are signed with one fixed test key, kept only as repository
+      # secrets, so a new test build installs over the old one and keeps its documents. The key
+      # is used for nothing else: real releases and Google Play use their own key. This job runs
+      # only for pushes to main, never for pull requests, so forks can't reach the secrets. The
+      # key is written to the runner's temporary folder for this step alone and removed after.
+      # Without the secrets, the build keeps the throwaway key it was made with.
+      - name: Sign with the fixed test key
+        env:
+          TEST_KEYSTORE_B64: ${{ secrets.TEST_KEYSTORE_B64 }}
+          TEST_KEYSTORE_PASSWORD: ${{ secrets.TEST_KEYSTORE_PASSWORD }}
+        run: |
+          IN="$(ls apk/*.apk | head -1)"
+          if [ -z "$TEST_KEYSTORE_B64" ] || [ -z "$TEST_KEYSTORE_PASSWORD" ]; then
+            cp "$IN" StealthPDF-test.apk
+            echo "SIGNED=throwaway" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          KS="$RUNNER_TEMP/test-key.p12"
+          trap 'rm -f "$KS"' EXIT
+          ( umask 077; printf '%s' "$TEST_KEYSTORE_B64" | base64 -d > "$KS" )
+          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner"
+          "$APKSIGNER" sign --ks "$KS" --ks-type PKCS12 --ks-pass env:TEST_KEYSTORE_PASSWORD \
+            --out StealthPDF-test.apk "$IN"
+          "$APKSIGNER" verify StealthPDF-test.apk
+          echo "SIGNED=fixed" >> "$GITHUB_ENV"
+
       - name: Update the test-build release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
-          cp "$(ls apk/*.apk | head -1)" StealthPDF-test.apk
-          NOTES="Latest test build from main ($SHA). It installs beside the real app as StealthPDF Test. Each test build is signed with a new throwaway key, so uninstall the previous test build first. Test builds are debug builds, so keep real documents in a signed release."
+          if [ "$SIGNED" = "fixed" ]; then
+            KEYNOTE="Test builds share one test key, so a new one installs over the previous test build and keeps its documents."
+          else
+            KEYNOTE="Each test build is signed with a new throwaway key, so uninstall the previous test build first."
+          fi
+          NOTES="Latest test build from main ($SHA). It installs beside the real app as StealthPDF Test. $KEYNOTE Test builds are debug builds, so keep real documents in a signed release."
           # Replace the file in place, so the download link never goes missing.
           if gh release view test-build >/dev/null 2>&1; then
             gh release upload test-build StealthPDF-test.apk --clobber
