@@ -13,12 +13,15 @@ import android.graphics.RectF
 import android.os.Bundle
 import android.text.TextPaint
 import android.view.GestureDetector
+import android.view.Menu
 import android.view.Gravity
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
@@ -61,6 +64,10 @@ class PageEditActivity : Activity() {
     private lateinit var pageLabel: TextView
 
     private val dirty get() = values.isNotEmpty() || marks.isNotEmpty()
+    /** True when Android rebuilt this screen (after stopping the app), so kept changes come back without asking. */
+    private var rebuilt = false
+    /** While the person is still deciding about kept changes, they aren't thrown away. */
+    private var keptPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,6 +75,7 @@ class PageEditActivity : Activity() {
         if (f == null || !f.exists() || f.canonicalFile.parentFile != DocStore.dir(this).canonicalFile) { finish(); return }
         file = f
         page = intent.getIntExtra(EXTRA_PAGE, 0)
+        rebuilt = savedInstanceState != null
         actionBar?.setDisplayHomeAsUpEnabled(true)
         actionBar?.title = "Fill & sign"
 
@@ -109,6 +117,20 @@ class PageEditActivity : Activity() {
         ))
     }
 
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menu.add(0, 1, 0, "Help")
+        return true
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // What was typed, signed or stamped is kept until it's saved or discarded.
+        if (!::file.isInitialized || pdf == null) return
+        if (keptPending && !isFinishing) return
+        if (isFinishing || !dirty) EditDrafts.clearFill(this, file)
+        else EditDrafts.saveFill(this, file, draftJson())
+    }
+
     override fun onDestroy() {
         pdf?.close()
         sigCache.values.forEach { it.recycle() }
@@ -127,6 +149,7 @@ class PageEditActivity : Activity() {
                 page = page.coerceIn(0, pages.count - 1)
                 if (info.hasXfa) info("About this form", "This form was made in a special format that some apps can't fill reliably. If a box doesn't take your typing, use Add text instead.")
                 showPage()
+                offerKept()
             }.onFailure { info("Couldn't open", it.friendly()); finish() }
         }
     }
@@ -230,7 +253,7 @@ class PageEditActivity : Activity() {
 
     /** Each placed signature uses its own copy, so deleting saved signatures can't drop it. */
     private fun placeSignature(saved: File) {
-        val f = File(DocStore.tmpDir(this), "placed_sig_${System.nanoTime()}.png")
+        val f = File(EditDrafts.sigDir(this), "placed_sig_${System.nanoTime()}.png")
         runCatching { saved.copyTo(f, overwrite = true) }.onFailure { toast("Couldn't use that signature."); return }
         placeSignatureFile(f)
     }
@@ -414,7 +437,84 @@ class PageEditActivity : Activity() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         if (item.itemId == android.R.id.home) leave()
+        if (item.itemId == 1) HelpActivity.open(this, "sign")
         return true
+    }
+
+    // ---------- Kept changes ----------
+
+    private fun draftJson(): JSONObject {
+        val v = JSONObject()
+        for ((k, x) in values) v.put(k, x)
+        val a = JSONArray()
+        for (m in marks) {
+            val o = JSONObject().put("page", m.page).put("x", m.x.toDouble()).put("y", m.y.toDouble())
+            when (m) {
+                is EditMark.Text -> o.put("t", "text").put("text", m.text).put("size", m.sizePt.toDouble()).put("color", m.color)
+                is EditMark.Sig -> o.put("t", "sig").put("sig", m.file.name).put("w", m.w.toDouble()).put("h", m.h.toDouble())
+                is EditMark.Stamp -> o.put("t", "stamp").put("label", m.label).put("color", m.color).put("date", m.date ?: JSONObject.NULL)
+                    .put("w", m.w.toDouble()).put("h", m.h.toDouble())
+                is EditMark.Replace -> o.put("t", "replace").put("index", m.run.index).put("old", m.run.text).put("text", m.text).put("paper", m.paper)
+            }
+            a.put(o)
+        }
+        return JSONObject().put("page", page).put("values", v).put("marks", a)
+    }
+
+    /** Offers back changes left unsaved last time (or brings them back at once after Android stopped the app). */
+    private fun offerKept() {
+        val j = EditDrafts.loadFill(this, file) ?: return
+        if (rebuilt) { restoreKept(j, quiet = true); return }
+        keptPending = true
+        AlertDialog.Builder(this)
+            .setTitle("Pick up where you left off?")
+            .setMessage("You have changes to this document from earlier that weren't saved: what you typed, signed or stamped.")
+            .setPositiveButton("Bring them back") { _, _ -> restoreKept(j, quiet = false) }
+            .setNegativeButton("Discard") { _, _ -> keptPending = false; EditDrafts.clearFill(this, file) }
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun restoreKept(j: JSONObject, quiet: Boolean) {
+        val count = pdf?.count ?: return
+        val list = j.optJSONArray("marks") ?: JSONArray()
+        val items = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+        val need = items.filter { it.optString("t") == "replace" }.map { it.optInt("page", -1) }.filter { it in 0 until count && !runs.containsKey(it) }.toSet()
+        background({
+            // Retyped lines are matched to the page's text again, so they still point at the right words.
+            if (need.isEmpty()) emptyMap() else PdfOps.open(file).use { d ->
+                need.associateWith { p -> runCatching { PdfText.runs(d, p).map { it.forScreen() } }.getOrDefault(emptyList()) }
+            }
+        }) { r ->
+            keptPending = false
+            if (isFinishing || isDestroyed) return@background
+            r.getOrNull()?.forEach { (p, l) -> runs[p] = l }
+            j.optJSONObject("values")?.let { v -> v.keys().forEach { k -> values[k] = v.optString(k) } }
+            var lost = 0
+            for (o in items) {
+                val p = o.optInt("page", -1)
+                val x = o.optDouble("x", 0.0).toFloat()
+                val y = o.optDouble("y", 0.0).toFloat()
+                val w = o.optDouble("w", 0.3).toFloat()
+                val h = o.optDouble("h", 0.1).toFloat()
+                if (p !in 0 until count) { lost++; continue }
+                val m: EditMark? = when (o.optString("t")) {
+                    "text" -> EditMark.Text(p, x, y, o.optString("text"), o.optDouble("size", 12.0).toFloat(), o.optInt("color", Color.BLACK))
+                    "sig" -> EditDrafts.signature(this, o.optString("sig"))?.let { EditMark.Sig(p, x, y, w, h, it) }
+                    "stamp" -> EditMark.Stamp(p, x, y, w, h, o.optString("label"), o.optInt("color", Color.RED), if (o.isNull("date")) null else o.optString("date"))
+                    "replace" -> runs[p]?.firstOrNull { it.index == o.optInt("index", -1) && it.text == o.optString("old") }
+                        ?.let { run -> EditMark.Replace(p, run, o.optString("text"), o.optInt("paper", Color.WHITE), x, y) }
+                    else -> null
+                }
+                if (m == null) lost++ else marks.add(m)
+            }
+            val back = j.optInt("page", page)
+            if (back != page && back in 0 until count) go(back) else canvasView.invalidate()
+            when {
+                lost > 0 -> info("Some changes couldn't come back", "$lost of your earlier changes no longer fit this document and were left out.")
+                !quiet -> toast("Your changes are back. Tap Save to keep them in the file.")
+            }
+        }
     }
 
     @Deprecated("Framework API")

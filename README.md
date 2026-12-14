@@ -22,6 +22,11 @@ This is the phone companion to the desktop app at [stealthpdf.com](https://steal
   a Tesseract `.traineddata` file.
 - **Remove a password** you know, or printing and copying limits.
 - **Share** or **save** any PDF to your phone.
+- **Copies on your phone:** pick a folder once and every document is copied there and kept up
+  to date, so nothing is lost if the app is removed. Choose the folder again to bring them back.
+- **Nothing unsaved is lost:** scanned pages, page changes and Fill & sign work are kept until
+  you save or discard them, even if Android closes the app.
+- **Help** with search, explaining every feature, from the menu on each main screen.
 
 Everything stays on the phone. The only permission is the camera, for scanning.
 

@@ -39,6 +39,7 @@ class DocumentActivity : Activity() {
     private lateinit var grid: GridView
     private lateinit var saveBar: LinearLayout
     private lateinit var banner: LinearLayout
+    private lateinit var textCue: LinearLayout
     private lateinit var selInfo: TextView
     private val adapter = PageAdapter()
     private var cellWidth = 0
@@ -71,6 +72,26 @@ class DocumentActivity : Activity() {
             visibility = View.GONE
         }
         root.addFill(banner)
+        // Scans have no text yet: offer to make them searchable right where it's seen.
+        textCue = vbox(12) {
+            background = roundRect(Ui.card(context), dp(14).toFloat(), Ui.ACCENT, dp(1))
+            addFill(hbox {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(ImageView(context).apply { setImageResource(R.drawable.ill_text) }, LinearLayout.LayoutParams(dp(56), dp(42)).apply { marginEnd = dp(10) })
+                addWeighted(label("No searchable text yet. Make the words findable and copyable, offline.", 14f))
+                addView(android.widget.ImageButton(context).apply {
+                    setImageResource(R.drawable.ic_close)
+                    imageTintList = android.content.res.ColorStateList.valueOf(Ui.subtext(context))
+                    background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33808080), null, null)
+                    contentDescription = "Not now"
+                    setOnClickListener { hideTextCue(remember = true) }
+                }, LinearLayout.LayoutParams(dp(40), dp(40)))
+            })
+            addView(pill("Make text searchable", filled = true, icon = R.drawable.ic_text_fields) { withSaved { startOcr() } },
+                LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.END; topMargin = dp(8) })
+            visibility = View.GONE
+        }
+        root.addView(textCue, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(10), dp(12), 0) })
 
         pendingAction = savedInstanceState?.getInt("pendingAction") ?: 0
         grid = GridView(this).apply {
@@ -154,9 +175,37 @@ class DocumentActivity : Activity() {
         if (::file.isInitialized) reload(force = false)
     }
 
+    override fun onPause() {
+        super.onPause()
+        // Unsaved page changes are kept, so closing the app or the phone stopping it loses nothing.
+        if (!::file.isInitialized || !file.exists()) return
+        if (isFinishing || plan.isUnchanged) EditDrafts.clearPlan(this, file)
+        else EditDrafts.savePlan(this, file, plan.list.toList())
+    }
+
     override fun onDestroy() {
         pdf?.close()
         super.onDestroy()
+    }
+
+    private fun checkText() {
+        val key = "no_cue_" + file.name
+        if (!Ocr.isSupported || security == PdfOps.Security.PASSWORD || getSharedPreferences("ocr", MODE_PRIVATE).getBoolean(key, false)) {
+            hideTextCue(remember = false); return
+        }
+        val f = file
+        val stamp = loadedStamp
+        background({ Ocr.lacksText(f) }) { r ->
+            if (f != file || stamp != loadedStamp) return@background
+            if (r.getOrDefault(false)) {
+                if (textCue.visibility != View.VISIBLE) { textCue.visibility = View.VISIBLE; textCue.fadeIn() }
+            } else hideTextCue(remember = false)
+        }
+    }
+
+    private fun hideTextCue(remember: Boolean) {
+        textCue.visibility = View.GONE
+        if (remember) getSharedPreferences("ocr", MODE_PRIVATE).edit().putBoolean("no_cue_" + file.name, true).apply()
     }
 
     private fun reload(force: Boolean) {
@@ -181,7 +230,14 @@ class DocumentActivity : Activity() {
                 }
                 plan = PagePlan(pages.count)
                 selected.clear()
+                if (firstShow) {
+                    // Page changes left unsaved last time come back as they were.
+                    val kept = EditDrafts.loadPlan(this, file)
+                    if (kept != null && plan.restore(kept)) toast("Your unsaved page changes are back. Save or discard them below.")
+                    else EditDrafts.clearPlan(this, file)
+                }
                 changed()
+                checkText()
                 if (firstShow) { firstShow = false; grid.riseIn() }
             }.onFailure { info("Couldn't open", it.friendly()); finish() }
         }
@@ -355,6 +411,7 @@ class DocumentActivity : Activity() {
         menu.add(0, 6, 0, "Reverse page order")
         menu.add(0, 7, 0, "Remove password or limits")
         menu.add(0, 8, 0, "Make text searchable")
+        menu.add(0, 9, 0, "Help")
         return true
     }
 
@@ -372,6 +429,7 @@ class DocumentActivity : Activity() {
             6 -> { plan.reverse(); changed() }
             7 -> removeLimits()
             8 -> withSaved { startOcr() }
+            9 -> HelpActivity.open(this)
         }
         return true
     }

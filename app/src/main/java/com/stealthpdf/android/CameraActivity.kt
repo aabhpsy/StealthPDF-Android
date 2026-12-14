@@ -100,7 +100,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         // A one-off signature photo isn't a scan, so it never shows up as an unsaved draft.
         val prefix = if (single) "photo_" else ScanDrafts.PREFIX
         sessionDir = savedInstanceState?.getString("dir")?.let { File(it) }
-            ?: File(DocStore.tmpDir(this), prefix + System.currentTimeMillis())
+            ?: File(if (single) DocStore.tmpDir(this) else DocStore.draftDir(this), prefix + System.currentTimeMillis())
         // Held before the folder exists, so the library never mistakes it for an empty draft.
         if (!single) ScanDrafts.hold(sessionDir)
         sessionDir.mkdirs()

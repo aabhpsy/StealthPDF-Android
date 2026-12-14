@@ -302,6 +302,21 @@ object Ocr {
         }
     }
 
+    /**
+     * True when some of the first pages have no text that search or copy could find, as in a
+     * scan. Used to suggest making the file searchable; looks at no more than [limit] pages.
+     */
+    fun lacksText(file: File, limit: Int = 6): Boolean = runCatching {
+        PdfOps.open(file).use { doc ->
+            val stripper = PDFTextStripper()
+            (0 until minOf(limit, doc.numberOfPages)).any { i ->
+                stripper.startPage = i + 1
+                stripper.endPage = i + 1
+                runCatching { stripper.getText(doc) }.getOrDefault("").count { !it.isWhitespace() } < HAS_TEXT_CHARS
+            }
+        }
+    }.getOrDefault(false)
+
     /** Pages whose text can't be found yet: scans and photos. */
     private fun pagesNeedingText(doc: PDDocument): List<Int> {
         val stripper = PDFTextStripper()

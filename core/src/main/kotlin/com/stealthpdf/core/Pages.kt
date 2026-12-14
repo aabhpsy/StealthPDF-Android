@@ -24,6 +24,18 @@ class PagePlan(pageCount: Int) {
         get() = pages.size == originalSize &&
             pages.withIndex().all { (i, p) -> p.source == i && p.rotation == 0 }
 
+    /**
+     * Puts back an arrangement kept from an earlier visit. Refused (false) unless every page
+     * comes from this file, no page is used twice and at least one page is left.
+     */
+    fun restore(refs: List<PageRef>): Boolean {
+        if (refs.isEmpty()) return false
+        if (refs.any { it.source !in 0 until originalSize || it.rotation % 90 != 0 || it.rotation !in 0..270 }) return false
+        if (refs.map { it.source }.toSet().size != refs.size) return false
+        pages.clear(); pages.addAll(refs); history.clear()
+        return true
+    }
+
     private fun snapshot() { history.add(pages.toList()); if (history.size > 50) history.removeAt(0) }
 
     fun undo() {
