@@ -29,7 +29,7 @@ object Enhance {
         when (used) {
             ScanFilter.AUTO_COLOR -> { autoColor(pixels, bg); sharpen(pixels, width, height) }
             ScanFilter.GRAYSCALE -> { gray(pixels, bg); sharpen(pixels, width, height) }
-            ScanFilter.BLACK_WHITE -> blackWhite(pixels, bg)
+            ScanFilter.BLACK_WHITE -> blackWhite(pixels, width, height, bg)
             else -> Unit
         }
         return used
@@ -118,30 +118,57 @@ object Enhance {
         return if (mid <= ink * 2 + counted / 200) ScanFilter.BLACK_WHITE else ScanFilter.GRAYSCALE
     }
 
-    /** A light unsharp mask on brightness, so text edges and thin lines stand out. */
-    internal fun sharpen(pixels: IntArray, w: Int, h: Int, amount: Float = 0.6f) {
+    /**
+     * Unsharp mask on brightness, so text edges and thin lines stand out. The blur grows with
+     * the page's resolution, so a stroke a few pixels wide is sharpened as a whole, not just at
+     * its outer pixel. Differences under [floor] are paper grain and camera noise and are left
+     * alone, so blank paper stays smooth.
+     */
+    internal fun sharpen(pixels: IntArray, w: Int, h: Int, amount: Float = 0.8f, floor: Int = 3) {
         if (w < 3 || h < 3) return
-        // Three rows of the original brightness at a time, so big pages need little extra memory.
-        fun lumaRow(y: Int, into: FloatArray) { val row = y * w; for (x in 0 until w) into[x] = GrayImage.luma(pixels[row + x]).toFloat() }
-        var prev = FloatArray(w).also { lumaRow(0, it) }
-        var cur = FloatArray(w).also { lumaRow(1, it) }
-        var next = FloatArray(w)
-        for (y in 1 until h - 1) {
-            lumaRow(y + 1, next)
-            val row = y * w
-            for (x in 1 until w - 1) {
-                val blur = (prev[x - 1] + prev[x] + prev[x + 1] + cur[x - 1] + cur[x] + cur[x + 1] +
-                    next[x - 1] + next[x] + next[x + 1]) / 9f
-                val d = ((cur[x] - blur) * amount).toInt()
+        val r = (max(w, h) / 1500).coerceIn(1, 3)
+        val span = 2 * r + 1
+        // Rolling rows of the original brightness and their row-wise sums, so big pages need little extra memory.
+        val luma = Array(span) { FloatArray(w) }
+        val rows = Array(span) { FloatArray(w) }
+        val rowCount = IntArray(w) { x -> min(w - 1, x + r) - max(0, x - r) + 1 }
+        var ready = -1
+        fun prepare(y: Int) {
+            val l = luma[y % span]
+            val base = y * w
+            for (x in 0 until w) l[x] = GrayImage.luma(pixels[base + x]).toFloat()
+            val out = rows[y % span]
+            var acc = 0f
+            for (x in 0..min(w - 1, r)) acc += l[x]
+            for (x in 0 until w) {
+                out[x] = acc
+                val add = x + r + 1
+                val drop = x - r
+                if (add < w) acc += l[add]
+                if (drop >= 0) acc -= l[drop]
+            }
+        }
+        for (y in 0 until h) {
+            val last = min(h - 1, y + r)
+            while (ready < last) { ready++; prepare(ready) }
+            val y0 = max(0, y - r)
+            val cur = luma[y % span]
+            val base = y * w
+            for (x in 0 until w) {
+                var sum = 0f
+                for (yy in y0..last) sum += rows[yy % span][x]
+                val blur = sum / ((last - y0 + 1) * rowCount[x])
+                val diff = cur[x] - blur
+                if (diff > -floor && diff < floor) continue
+                val d = (diff * amount).toInt()
                 if (d == 0) continue
-                val c = row + x
+                val c = base + x
                 val p = pixels[c]
-                val r = (((p shr 16) and 0xFF) + d).coerceIn(0, 255)
+                val rr = (((p shr 16) and 0xFF) + d).coerceIn(0, 255)
                 val g = (((p shr 8) and 0xFF) + d).coerceIn(0, 255)
                 val b = ((p and 0xFF) + d).coerceIn(0, 255)
-                pixels[c] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                pixels[c] = (0xFF shl 24) or (rr shl 16) or (g shl 8) or b
             }
-            val t = prev; prev = cur; cur = next; next = t
         }
     }
 
@@ -240,7 +267,7 @@ object Enhance {
         }
     }
 
-    private fun blackWhite(pixels: IntArray, bg: FloatArray) {
+    private fun blackWhite(pixels: IntArray, width: Int, height: Int, bg: FloatArray) {
         val norm = IntArray(pixels.size)
         val hist = IntArray(256)
         for (i in pixels.indices) {
@@ -249,9 +276,79 @@ object Enhance {
             hist[v]++
         }
         val t = otsu(hist).coerceIn(110, 210)
+        val ink = BooleanArray(pixels.size) { norm[it] <= t }
+        rescueFaintInk(ink, norm, width, height, min(228, t + 18))
+        despeckle(ink, width, height)
         for (i in pixels.indices) {
-            pixels[i] = if (norm[i] > t) -0x1 /* white */ else (0xFF shl 24) /* black */
+            pixels[i] = if (ink[i]) (0xFF shl 24) /* black */ else -0x1 /* white */
         }
+    }
+
+    /**
+     * Faint parts of strokes (a light pen, a worn print, the soft edge of a letter) are kept
+     * when they touch clear ink, so letters don't break up. Paper marks that touch no ink stay white.
+     */
+    internal fun rescueFaintInk(ink: BooleanArray, norm: IntArray, w: Int, h: Int, weak: Int) {
+        run {
+            val add = BooleanArray(ink.size)
+            for (y in 0 until h) for (x in 0 until w) {
+                val i = y * w + x
+                if (ink[i] || norm[i] > weak) continue
+                var touches = false
+                loop@ for (dy in -1..1) {
+                    val yy = y + dy
+                    if (yy !in 0 until h) continue
+                    for (dx in -1..1) {
+                        val xx = x + dx
+                        if (xx in 0 until w && ink[yy * w + xx]) { touches = true; break@loop }
+                    }
+                }
+                if (touches) add[i] = true
+            }
+            for (i in add.indices) if (add[i]) ink[i] = true
+        }
+    }
+
+    /**
+     * Removes lone dots of one or two pixels (dust, paper grain, sensor noise) and fills
+     * pinholes inside strokes, so the page reads cleanly.
+     */
+    internal fun despeckle(ink: BooleanArray, w: Int, h: Int) {
+        val flip = BooleanArray(ink.size)
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            // Quick skip: plain paper with no ink to its left can't be a pinhole.
+            if (!ink[i] && (x == 0 || !ink[i - 1])) continue
+            var n = 0
+            var outside = 0
+            for (dy in -1..1) for (dx in -1..1) {
+                if (dx == 0 && dy == 0) continue
+                val yy = y + dy; val xx = x + dx
+                if (yy !in 0 until h || xx !in 0 until w) { outside++; continue }
+                if (ink[yy * w + xx]) n++
+            }
+            if (ink[i] && n <= 1) {
+                // A dot of one pixel, or two touching: is its partner alone too?
+                if (n == 0 || lonePair(ink, w, h, x, y)) flip[i] = true
+            } else if (!ink[i] && outside == 0 && n == 8) flip[i] = true
+        }
+        for (i in flip.indices) if (flip[i]) ink[i] = !ink[i]
+    }
+
+    private fun lonePair(ink: BooleanArray, w: Int, h: Int, x: Int, y: Int): Boolean {
+        for (dy in -1..1) for (dx in -1..1) {
+            if (dx == 0 && dy == 0) continue
+            val px = x + dx; val py = y + dy
+            if (py !in 0 until h || px !in 0 until w || !ink[py * w + px]) continue
+            var n = 0
+            for (ey in -1..1) for (ex in -1..1) {
+                if (ex == 0 && ey == 0) continue
+                val yy = py + ey; val xx = px + ex
+                if (yy in 0 until h && xx in 0 until w && ink[yy * w + xx]) n++
+            }
+            return n <= 1
+        }
+        return true
     }
 
     /** Lifts near-white paper to white and deepens ink a little. */

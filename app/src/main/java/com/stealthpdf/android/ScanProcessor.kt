@@ -145,7 +145,7 @@ object ScanProcessor {
         val out = File(dir, "final_%03d.%s".format(index, if (bw) "png" else "jpg"))
         out.outputStream().use {
             if (bw) page.compress(Bitmap.CompressFormat.PNG, 100, it)
-            else page.compress(Bitmap.CompressFormat.JPEG, 85, it)
+            else page.compress(Bitmap.CompressFormat.JPEG, 90, it)
         }
         page.recycle()
         return PdfOps.ScanPage(out, bw)

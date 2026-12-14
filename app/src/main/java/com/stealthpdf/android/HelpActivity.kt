@@ -27,7 +27,7 @@ class HelpActivity : Activity() {
                 "Every page you take goes into one PDF. On the check screen you can fix the corners, turn a page or change its look, then save.",
             "camera photo picture document scanner multi page"),
         Topic("crisp", R.drawable.ic_auto_fix_high, "Get the sharpest scans",
-            "Use daylight or a bright room, hold the phone flat above the page and keep it still until the picture is taken. " +
+            "Use daylight or a bright room, hold the phone flat above the page and keep it still until the picture is taken: the camera focuses on the page first, which takes a moment. " +
                 "Let the page fill most of the screen. The light button helps in a dark room. Black and white gives the crispest text.",
             "blurry clear quality focus light dark shadow readable"),
         Topic("looks", R.drawable.ic_contrast, "Page looks: Auto, Color, Gray, Black & white",
