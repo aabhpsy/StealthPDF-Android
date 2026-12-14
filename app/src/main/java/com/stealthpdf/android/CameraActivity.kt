@@ -18,7 +18,10 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.media.ImageReader
 import android.os.Bundle
 import android.os.Handler
@@ -70,6 +73,8 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
     private var jpegOrientation = 90
     private var torchOn = false
     private var hasFlash = false
+    /** True when the lens can focus on its own (fixed-focus cameras skip the focus step). */
+    private var canFocus = false
     private var capturing = false
     private var counter = 0
     private var opening = false
@@ -299,6 +304,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         cameraThread = null
         cameraHandler = null
         capturing = false
+        if (::shutter.isInitialized) shutter.isEnabled = true
     }
 
     @SuppressLint("MissingPermission")
@@ -313,6 +319,8 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
             sensorOrientation = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
             jpegOrientation = sensorOrientation
             hasFlash = ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            canFocus = (ch.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f) > 0f &&
+                ch.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) == true
             torchBtn.visibility = if (hasFlash) View.VISIBLE else View.GONE
             val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: run { cameraMissing(); return }
 
@@ -407,20 +415,33 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private var previewSurface: Surface? = null
 
-    private fun repeatPreview(surface: Surface? = previewSurface) {
+    private fun previewRequest(dev: CameraDevice, surface: Surface, trigger: Int? = null) =
+        dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+            addTarget(surface)
+            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            set(CaptureRequest.FLASH_MODE, if (torchOn) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
+            if (trigger != null) set(CaptureRequest.CONTROL_AF_TRIGGER, trigger)
+        }
+
+    private fun repeatPreview(surface: Surface? = previewSurface, watch: CameraCaptureSession.CaptureCallback? = null) {
         val dev = device ?: return
         val s = session ?: return
         surface ?: return
         previewSurface = surface
         try {
-            val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-            b.addTarget(surface)
-            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-            b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-            b.set(CaptureRequest.FLASH_MODE, if (torchOn) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
-            s.setRepeatingRequest(b.build(), null, cameraHandler)
+            s.setRepeatingRequest(previewRequest(dev, surface).build(), watch, cameraHandler)
         } catch (_: Exception) {
         }
+    }
+
+    /** Lets go of the focus held for a shot, so the camera keeps focusing as it moves. */
+    private fun releaseFocus() {
+        val dev = device ?: return
+        val s = session ?: return
+        val surface = previewSurface ?: return
+        runCatching { s.capture(previewRequest(dev, surface, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL).build(), null, cameraHandler) }
+        repeatPreview()
     }
 
     private fun toggleTorch() {
@@ -435,10 +456,39 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun takePicture() {
         val dev = device ?: return
         val s = session ?: return
-        val r = reader ?: return
-        if (capturing) return
+        if (reader == null || capturing) return
         capturing = true
         shutter.isEnabled = false
+        val surface = previewSurface
+        val handler = cameraHandler
+        if (!canFocus || surface == null || handler == null) { shoot(); return }
+        // Focus on the page and hold it there before the picture, so text comes out sharp.
+        // Waits at most a little over a second; a camera that never reports focus still shoots.
+        var done = false
+        val go = Runnable { if (!done) { done = true; Ui.main.post { if (capturing && device === dev) shoot() } } }
+        try {
+            repeatPreview(surface, object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(cs: CameraCaptureSession, req: CaptureRequest, res: TotalCaptureResult) {
+                    val af = res.get(CaptureResult.CONTROL_AF_STATE) ?: return
+                    if (af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED || af == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) {
+                        handler.removeCallbacks(go); go.run()
+                    }
+                }
+            })
+            s.capture(previewRequest(dev, surface, CaptureRequest.CONTROL_AF_TRIGGER_START).build(), null, handler)
+            handler.postDelayed(go, 1200)
+        } catch (e: Exception) {
+            done = true
+            handler.removeCallbacks(go)
+            shoot()
+        }
+    }
+
+    private fun shoot() {
+        val dev = device
+        val s = session
+        val r = reader
+        if (dev == null || s == null || r == null) { capturing = false; shutter.isEnabled = true; return }
         overlay.flash()
         try {
             val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
@@ -448,9 +498,20 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
             b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             b.set(CaptureRequest.FLASH_MODE, if (torchOn) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
             b.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
-            b.set(CaptureRequest.JPEG_QUALITY, 92.toByte())
-            s.capture(b.build(), null, cameraHandler)
+            b.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
+            s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(cs: CameraCaptureSession, req: CaptureRequest, res: TotalCaptureResult) = releaseFocus()
+                override fun onCaptureFailed(cs: CameraCaptureSession, req: CaptureRequest, f: CaptureFailure) {
+                    releaseFocus()
+                    Ui.main.post {
+                        capturing = false
+                        shutter.isEnabled = true
+                        toast("Couldn't take the picture. Try again.")
+                    }
+                }
+            }, cameraHandler)
         } catch (e: Exception) {
+            releaseFocus()
             capturing = false
             shutter.isEnabled = true
             toast("Couldn't take the picture. Try again.")

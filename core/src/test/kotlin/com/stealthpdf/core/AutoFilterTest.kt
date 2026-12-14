@@ -79,4 +79,50 @@ class AutoFilterTest {
         assertTrue(((px[5 * ww + 9] shr 16) and 0xFF) < 80)
         assertTrue(((px[5 * ww + 10] shr 16) and 0xFF) > 200)
     }
+
+    @Test fun loneDotsGoAndPinholesFill() {
+        val w = 12; val h = 12
+        val ink = BooleanArray(w * h)
+        ink[2 * w + 2] = true                      // a lone dot
+        ink[8 * w + 2] = true; ink[8 * w + 3] = true  // a lone pair
+        for (y in 4..8) for (x in 6..10) ink[y * w + x] = true  // a solid stroke...
+        ink[6 * w + 8] = false                     // ...with a pinhole
+        Enhance.despeckle(ink, w, h)
+        assertTrue(!ink[2 * w + 2])
+        assertTrue(!ink[8 * w + 2] && !ink[8 * w + 3])
+        assertTrue(ink[6 * w + 8])
+        assertTrue(ink[4 * w + 6] && ink[8 * w + 10])
+    }
+
+    @Test fun faintInkTouchingALetterIsKept() {
+        val w = 10; val h = 3
+        val norm = IntArray(w * h) { 248 }
+        val ink = BooleanArray(w * h)
+        ink[1 * w + 2] = true; ink[1 * w + 4] = true
+        norm[1 * w + 3] = 160   // faint, between ink: kept
+        norm[1 * w + 8] = 160   // faint, alone: stays paper
+        Enhance.rescueFaintInk(ink, norm, w, h, 170)
+        assertTrue(ink[1 * w + 3])
+        assertTrue(!ink[1 * w + 8])
+    }
+
+    @Test fun sharpeningLeavesPaperGrainAlone() {
+        val w = 3200; val h = 40
+        val rnd = Random(5)
+        val px = IntArray(w * h) { val v = 238 + rnd.nextInt(-1, 2); argb(v, v, v) }
+        val before = px.copyOf()
+        Enhance.sharpen(px, w, h)
+        assertTrue(px.contentEquals(before))
+    }
+
+    @Test fun sharpeningDeepensAThickStroke() {
+        val w = 3200; val h = 60
+        // A soft-edged stroke 6 pixels wide, as a camera sees a letter on a large page.
+        fun v(x: Int) = when (x % 40) { in 0..13 -> 240; 14 -> 190; in 15..20 -> 80; 21 -> 190; else -> 240 }
+        val px = IntArray(w * h) { i -> val c = v(i % w); argb(c, c, c) }
+        Enhance.sharpen(px, w, h)
+        val mid = 30 * w + 40 * 10
+        assertTrue(((px[mid + 15] shr 8) and 0xFF) < 80)   // stroke edge gets darker
+        assertTrue(((px[mid + 13] shr 8) and 0xFF) >= 240) // paper beside it stays light
+    }
 }
