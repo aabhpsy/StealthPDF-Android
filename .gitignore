@@ -11,3 +11,8 @@ captures/
 /release.keystore
 .kotlin/
 /third_party/
+
+# Signing keys never belong in the repository.
+*.p12
+*.jks
+*.keystore
