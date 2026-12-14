@@ -59,6 +59,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density"
             android:windowSoftInputMode="adjustPan" />
         <activity android:name=".AboutActivity" android:exported="false" />
+        <activity android:name=".HelpActivity" android:exported="false" android:windowSoftInputMode="stateHidden|adjustResize" />
         <activity android:name=".WelcomeActivity" android:exported="false" android:theme="@style/TourTheme" />
         <activity android:name=".SignatureImportActivity" android:exported="false" />
 

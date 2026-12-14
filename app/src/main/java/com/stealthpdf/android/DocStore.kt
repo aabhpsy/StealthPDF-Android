@@ -22,6 +22,12 @@ object DocStore {
     fun dir(ctx: Context): File = File(ctx.filesDir, "docs").apply { mkdirs() }
     fun tmpDir(ctx: Context): File = File(ctx.cacheDir, "work").apply { mkdirs() }
 
+    /**
+     * Unsaved scans. Kept in the app's own storage rather than the cache, because Android may
+     * empty the cache when the phone runs low on space.
+     */
+    fun draftDir(ctx: Context): File = File(ctx.filesDir, "scans").apply { mkdirs() }
+
     fun list(ctx: Context, sort: Sort): List<File> {
         val files = dir(ctx).listFiles { f -> f.isFile && f.name.endsWith(".pdf", true) }?.toList() ?: emptyList()
         return when (sort) {
@@ -50,8 +56,17 @@ object DocStore {
         val target = File(dir(ctx), cleanName(newName) + ".pdf")
         if (target.exists() && target != file) return null
         if (!file.renameTo(target)) return null
-        if (target != file) forgetCaches(ctx, file)
+        if (target != file) { forgetCaches(ctx, file); EditDrafts.renamed(ctx, file, target) }
+        PhoneCopy.syncSoon(ctx)
         return target
+    }
+
+    /** Deletes a library file with its previews and unsaved changes. */
+    fun delete(ctx: Context, file: File) {
+        file.delete()
+        forgetCaches(ctx, file)
+        EditDrafts.forget(ctx, file)
+        PhoneCopy.syncSoon(ctx)
     }
 
     /** Writes into a temporary file first and swaps it in, so a failure never leaves half a PDF. */
@@ -92,19 +107,35 @@ object DocStore {
     }
 
     /**
+     * Earlier versions kept unsaved scans in the cache. Moves them to [draftDir] before anything
+     * else runs, so the system can't clear them. Quick: both folders are on the same storage.
+     */
+    fun moveOldDrafts(ctx: Context) {
+        runCatching {
+            tmpDir(ctx).listFiles { f -> f.isDirectory && f.name.startsWith(ScanDrafts.PREFIX) }?.forEach { old ->
+                val to = File(draftDir(ctx), old.name)
+                if (!to.exists() && !old.renameTo(to)) {
+                    if (old.copyRecursively(to, overwrite = false)) old.deleteRecursively()
+                }
+            }
+        }
+    }
+
+    /**
      * Startup sweep. Removes cache files that no longer belong to anything: previews of deleted
      * PDFs, shared copies a day old (a receiving app may read them much later), placed-signature
-     * copies (a new process can't still be editing), and work files older than a day.
+     * copies from older versions, and work files older than a day. Unsaved scans and changes
+     * are not in the cache and are kept until the person saves or discards them.
      */
     fun sweepCaches(ctx: Context) {
         val now = System.currentTimeMillis()
         runCatching {
             tmpDir(ctx).listFiles()?.forEach {
-                // Unsaved scans are kept for a week so the library can offer to finish them.
-                val keep = if (it.name.startsWith(ScanDrafts.PREFIX)) ScanDrafts.KEEP_MS else 86_400_000L
-                if (it.name.startsWith("placed_sig_") || now - it.lastModified() > keep) it.deleteRecursively()
+                if (it.name.startsWith(ScanDrafts.PREFIX)) return@forEach // moved by moveOldDrafts
+                if (it.name.startsWith("placed_sig_") || now - it.lastModified() > 86_400_000L) it.deleteRecursively()
             }
         }
+        runCatching { EditDrafts.sweep(ctx) }
         runCatching {
             ShareProvider.shareDir(ctx).listFiles()?.forEach { if (now - it.lastModified() > 86_400_000L) it.deleteRecursively() }
         }

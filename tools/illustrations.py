@@ -118,6 +118,36 @@ def private(p):
     return out
 
 
+def text(p):
+    """A scanned page whose words light up, with a magnifier: searchable text."""
+    out = backdrop(p)
+    out += page(p, 76, 30, 80, 108, 0)
+    for i, (lw, hit) in enumerate(((52, False), (40, True), (56, False), (34, False), (48, True), (28, False))):
+        y = 46 + i * 14
+        if hit:
+            out.append(fill(rr(84, y - 6, lw + 8, 12, 4), "#552EB0A0"))
+        out.append(stroke(f"M88,{y}h{lw}", p["ink"] if hit else p["line"], 4))
+    out.append(fill(circle(160, 112, 22), "#22FFFFFF"))
+    out.append(stroke(circle(160, 112, 22), p["teal"], 6))
+    out.append(stroke("M176,128l18,18", p["dark"], 9))
+    out.append(stroke("M150,112h20", p["teal"], 4))
+    out += sparkle(p, 58, 58, 7) + sparkle(p, 190, 62, 9)
+    return out
+
+
+def keep(p):
+    """A folder on the phone holding a copy of each document."""
+    out = backdrop(p)
+    out.append(fill("M66,62a8,8 0 0 1 8,-8h30l10,10h52a8,8 0 0 1 8,8v66a8,8 0 0 1 -8,8h-92a8,8 0 0 1 -8,-8z", p["dark"]))
+    out += page(p, 84, 40, 52, 66, 3)
+    out += page(p, 104, 48, 52, 66, 3)
+    out.append(fill("M66,82a8,8 0 0 1 8,-8h92a8,8 0 0 1 8,8v56a8,8 0 0 1 -8,8h-92a8,8 0 0 1 -8,-8z", p["teal"]))
+    out.append(fill(circle(172, 128, 18), p["page"]))
+    out.append(stroke("M163,128l6,6l12,-13", p["teal"], 5))
+    out += sparkle(p, 56, 54, 7) + sparkle(p, 190, 70, 8)
+    return out
+
+
 def write(path, parts):
     head = ['<?xml version="1.0" encoding="utf-8"?>',
             '<!-- Made by tools/illustrations.py. Edit that script, not this file. -->',
@@ -133,6 +163,7 @@ if __name__ == "__main__":
         d = os.path.join("app", "src", "main", "res", folder)
         os.makedirs(d, exist_ok=True)
         for name, fn in (("ill_empty", empty), ("ill_scan", scan), ("ill_arrange", arrange),
-                         ("ill_sign", sign), ("ill_private", private)):
+                         ("ill_sign", sign), ("ill_private", private),
+                         ("ill_text", text), ("ill_keep", keep)):
             write(os.path.join(d, name + ".xml"), fn(pal))
     print("written")

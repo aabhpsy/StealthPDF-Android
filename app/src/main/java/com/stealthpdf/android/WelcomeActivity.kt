@@ -13,7 +13,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
 
-/** A short tour the first time the app opens: what it does, in four swipes. */
+/** A short tour the first time the app opens: what it does, in a few swipes. */
 class WelcomeActivity : Activity() {
 
     private class Step(val picture: Int, val title: String, val body: String)
@@ -21,12 +21,14 @@ class WelcomeActivity : Activity() {
     private val steps = listOf(
         Step(R.drawable.ill_scan, "Scan in seconds",
             "Point your camera at paper. StealthPDF finds the edges, straightens the page and makes the text crisp. No watermark, ever."),
+        Step(R.drawable.ill_text, "Find the words",
+            "Make scanned pages searchable, right on your phone, in English, Nepali and more. Then search, select and copy the text."),
         Step(R.drawable.ill_arrange, "Arrange your pages",
             "Drag pages into order, turn them, remove the ones you don't need, or merge and split whole files."),
         Step(R.drawable.ill_sign, "Fill and sign",
             "Type into forms, edit text, and sign with your finger or a photo of your signature."),
         Step(R.drawable.ill_private, "Private by design",
-            "Everything happens on this phone. The app has no internet access, no ads and no tracking."),
+            "Everything happens on this phone. The app has no internet access, no ads and no tracking. Help in the menu explains every feature."),
     )
 
     private var index = 0
@@ -40,6 +42,7 @@ class WelcomeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        routeBack()
         index = savedInstanceState?.getInt("index") ?: 0
         val root = vbox(24) {
             setBackgroundColor(Ui.surface(context))

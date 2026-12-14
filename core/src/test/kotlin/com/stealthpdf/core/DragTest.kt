@@ -26,4 +26,22 @@ class DragTest {
         val plan = PagePlan(3)
         assertEquals(listOf(0, 1, 2), (0 until 3).map { plan.shownIndex(it, -1, -1) })
     }
+
+    @Test fun restoreTakesBackAKeptArrangement() {
+        val plan = PagePlan(4)
+        val ok = plan.restore(listOf(PageRef(2, 90), PageRef(0), PageRef(3, 270)))
+        assertEquals(true, ok)
+        assertEquals(listOf(2, 0, 3), plan.list.map { it.source })
+        assertEquals(false, plan.isUnchanged)
+        assertEquals(false, plan.canUndo)
+    }
+
+    @Test fun restoreRefusesPagesThatDontFit() {
+        val plan = PagePlan(3)
+        assertEquals(false, plan.restore(listOf(PageRef(3))))           // not in this file
+        assertEquals(false, plan.restore(listOf(PageRef(0), PageRef(0)))) // used twice
+        assertEquals(false, plan.restore(listOf(PageRef(1, 45))))       // odd turn
+        assertEquals(false, plan.restore(emptyList()))
+        assertEquals(listOf(0, 1, 2), plan.list.map { it.source })
+    }
 }
