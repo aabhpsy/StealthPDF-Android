@@ -14,21 +14,25 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Keeps a copy of every library document in a folder the person picks on their phone (for
- * example Documents/StealthPDF). The library itself lives in the app's private storage, which
- * Android deletes when the app is uninstalled; the folder copy stays, and choosing the folder
- * again later brings the documents back.
+ * Keeps a copy of every library document on the phone, in a "StealthPDF" folder inside the
+ * folder the person picks (for example Documents/StealthPDF). The library itself lives in the
+ * app's private storage, which Android deletes when the app is uninstalled; the folder copy
+ * stays, and choosing the folder again later brings the documents back.
  *
  * Copying is a one-way mirror: a new or changed document is written to the folder, a renamed
- * one is written under its new name, and a deleted one is removed from the folder. Only files
- * this app wrote are ever changed or removed there. Nothing needs a storage permission: the
- * person grants this one folder through Android's own folder picker.
+ * one is written under its new name, and a deleted one is removed from the folder. The app only
+ * ever works inside its own "StealthPDF" folder, so the person's other files are never touched,
+ * and even there it only replaces or removes a file that is still exactly the copy it wrote.
+ * Nothing needs a storage permission: the person grants the folder through Android's own picker.
  */
 object PhoneCopy {
 
     const val REQ_FOLDER = 4201
     private const val PREFS = "phone_copy"
     private const val MIME = "application/pdf"
+    private const val SUB = "StealthPDF"
+    /** A document changed this recently may still be being written; it is copied on the next run. */
+    private const val SETTLE_MS = 3_000L
 
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "phone-copy").apply { priority = Thread.MIN_PRIORITY } }
     private val queued = AtomicBoolean(false)
@@ -39,7 +43,9 @@ object PhoneCopy {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun folder(ctx: Context): Uri? = prefs(ctx).getString("tree", null)?.let { Uri.parse(it) }
-    fun isOn(ctx: Context) = folder(ctx) != null
+    /** The id of the app's own "StealthPDF" folder inside the picked one. */
+    private fun dirId(ctx: Context): String? = prefs(ctx).getString("dir", null)
+    fun isOn(ctx: Context) = folder(ctx) != null && dirId(ctx) != null
     fun folderName(ctx: Context): String = prefs(ctx).getString("name", null) ?: "the folder you chose"
     /** True when the chosen folder couldn't be reached last time (deleted, or access taken away). */
     fun hasProblem(ctx: Context) = isOn(ctx) && prefs(ctx).getBoolean("problem", false)
@@ -69,23 +75,44 @@ object PhoneCopy {
     }
 
     /**
-     * Uses the folder the person picked from now on. Returns the PDFs in it that the library
-     * doesn't have yet, so they can be offered back (after a reinstall, for example).
+     * Uses the folder the person picked from now on, copying into a "StealthPDF" folder inside
+     * it (or into the picked folder itself when it is already called StealthPDF). Returns the PDFs
+     * already in that folder that the library doesn't have, so they can be offered back after a
+     * reinstall. Nothing changes if the folder can't be read.
      */
     fun adopt(ctx: Context, tree: Uri): List<Child> = synchronized(lock) {
+        val cr = ctx.contentResolver
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        ctx.contentResolver.takePersistableUriPermission(tree, flags)
-        val old = folder(ctx)
-        if (old != null && old != tree) release(ctx, old)
-        val rootId = DocumentsContract.getTreeDocumentId(tree)
-        val name = runCatching {
-            ctx.contentResolver.query(DocumentsContract.buildDocumentUriUsingTree(tree, rootId),
-                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-        }.getOrNull()
-        prefs(ctx).edit().putString("tree", tree.toString()).putString("name", name).putBoolean("problem", false)
-            .putString("index", "{}").apply()
-        val have = DocStore.dir(ctx).list()?.toSet() ?: emptySet()
-        children(ctx, tree).filter { it.name.endsWith(".pdf", true) && it.name !in have && it.size > 0 }
+        cr.takePersistableUriPermission(tree, flags)
+        try {
+            val rootId = DocumentsContract.getTreeDocumentId(tree)
+            val rootName = runCatching {
+                cr.query(DocumentsContract.buildDocumentUriUsingTree(tree, rootId),
+                    arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }.getOrNull()
+            val dir: String
+            val name: String
+            if (rootName.equals(SUB, ignoreCase = true)) {
+                dir = rootId; name = rootName ?: SUB
+            } else {
+                dir = list(ctx, tree, rootId, dirs = true).firstOrNull { it.name.equals(SUB, ignoreCase = true) }?.id
+                    ?: DocumentsContract.createDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, rootId), DocumentsContract.Document.MIME_TYPE_DIR, SUB)
+                        ?.let { DocumentsContract.getDocumentId(it) }
+                    ?: throw IllegalStateException("The folder didn't take a new folder")
+                name = (rootName ?: "the folder you chose") + "/" + SUB
+            }
+            // Read the folder before switching to it, so a folder that can't be read changes nothing.
+            val present = list(ctx, tree, dir, dirs = false)
+            val old = folder(ctx)
+            if (old != null && old != tree) release(ctx, old)
+            prefs(ctx).edit().putString("tree", tree.toString()).putString("dir", dir).putString("name", name)
+                .putBoolean("problem", false).putString("index", "{}").commit()
+            val have = DocStore.dir(ctx).list()?.toSet() ?: emptySet()
+            present.filter { it.name.endsWith(".pdf", true) && it.name !in have && it.size > 0 }
+        } catch (e: Exception) {
+            if (folder(ctx) != tree) release(ctx, tree)
+            throw e
+        }
     }
 
     /**
@@ -108,7 +135,8 @@ object PhoneCopy {
                 }.getOrDefault(false)
                 if (!ok || !DocStore.isPdf(tmp)) continue
                 if (!tmp.renameTo(target)) { tmp.copyTo(target); tmp.delete() }
-                index.put(target.name, entry(target, c.id))
+                // Only a byte-for-byte match counts as the copy, so a different file is never overwritten.
+                if (target.length() == c.size) index.put(target.name, entry(c.id, target.lastModified(), target.length()))
                 n++
             } finally {
                 tmp.delete()
@@ -118,10 +146,12 @@ object PhoneCopy {
         n
     }
 
-    /** Stops copying. Files already in the folder stay there. */
-    fun stop(ctx: Context) = synchronized(lock) {
-        folder(ctx)?.let { release(ctx, it) }
-        prefs(ctx).edit().remove("tree").remove("name").remove("problem").remove("index").apply()
+    /** Stops copying. Files already in the folder stay there. Returns at once; the rest runs in the background. */
+    fun stop(ctx: Context) {
+        val app = ctx.applicationContext
+        val tree = folder(app)
+        prefs(app).edit().remove("tree").remove("dir").remove("name").remove("problem").remove("index").apply()
+        if (tree != null) worker.execute { synchronized(lock) { if (folder(app) != tree) release(app, tree) } }
     }
 
     private fun release(ctx: Context, tree: Uri) {
@@ -144,67 +174,94 @@ object PhoneCopy {
 
     private fun sync(ctx: Context): String? = synchronized(lock) {
         val tree = folder(ctx) ?: return null
+        val dir = dirId(ctx) ?: return null
         val cr = ctx.contentResolver
         val granted = cr.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }
-        val present = if (granted) runCatching { children(ctx, tree) }.getOrNull() else null
+        val present = if (granted) runCatching { list(ctx, tree, dir, dirs = false) }.getOrNull() else null
         if (present == null) {
             prefs(ctx).edit().putBoolean("problem", true).apply()
             return "The folder can't be reached. Choose it again."
         }
+        // If the library itself can't be read, copy nothing and remove nothing.
+        val files = DocStore.dir(ctx).listFiles() ?: return "The documents couldn't be read."
+        val docs = files.filter { it.isFile && it.name.endsWith(".pdf", true) }
+        // Half-written copies left behind if the app was stopped mid-copy.
+        for (c in present) if (c.name.startsWith(".") && c.name.endsWith(".pdf.part"))
+            runCatching { DocumentsContract.deleteDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, c.id)) }
         val byId = present.associateBy { it.id }
         val byName = present.associateBy { it.name }
-        val rootId = DocumentsContract.getTreeDocumentId(tree)
-        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, dir)
         val index = index(ctx)
-        val docs = DocStore.list(ctx, DocStore.Sort.NAME)
+        val now = System.currentTimeMillis()
         var failed = 0
+        var later = false
 
         for (f in docs) {
+            val lm = f.lastModified()
+            val len = f.length()
             val e = index.optJSONObject(f.name)
             val copy = e?.optString("id")?.let { byId[it] }
-            if (e != null && copy != null && e.optLong("lm") == f.lastModified() && e.optLong("len") == f.length() && copy.size == f.length()) continue
+            // The copy is still exactly what this app wrote, so it may be replaced or removed.
+            val ours = e != null && copy != null && copy.size == e.optLong("len")
+            if (ours && e!!.optLong("lm") == lm && e.optLong("len") == len) continue
+            if (now - lm in 0 until SETTLE_MS) { later = true; continue }
             try {
                 val id = when {
-                    copy != null -> { write(ctx, tree, parent, copy.id, f) }
+                    ours -> replace(ctx, tree, parent, copy!!.id, f)
                     // A same-named file of the same size is the copy from before (after a reinstall).
-                    byName[f.name]?.size == f.length() -> byName.getValue(f.name).id
-                    else -> create(ctx, parent, f)
+                    byName[f.name]?.size == len -> byName.getValue(f.name).id
+                    else -> create(ctx, parent, f, f.name)
                 }
-                index.put(f.name, entry(f, id))
-            } catch (e: Exception) {
+                // If the document changed while it was being copied, copy it again next time.
+                if (f.lastModified() == lm && f.length() == len) index.put(f.name, entry(id, lm, len)) else later = true
+            } catch (ex: Exception) {
                 failed++
             }
         }
         // Documents removed or renamed in the app: remove the copies this app made, if unchanged.
+        // An empty library next to a full list of copies looks like lost data, not a choice, so keep them.
         val live = docs.map { it.name }.toSet()
-        for (name in index.keys().asSequence().toList()) {
-            if (name in live) continue
-            val e = index.optJSONObject(name)
-            val copy = e?.optString("id")?.let { byId[it] }
-            if (e != null && copy != null && copy.size == e.optLong("len")) {
-                runCatching { DocumentsContract.deleteDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, copy.id)) }
+        if (docs.isNotEmpty() || index.length() <= 1) {
+            for (name in index.keys().asSequence().toList()) {
+                if (name in live) continue
+                val e = index.optJSONObject(name)
+                val copy = e?.optString("id")?.let { byId[it] }
+                if (e != null && copy != null && copy.size == e.optLong("len")) {
+                    runCatching { DocumentsContract.deleteDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, copy.id)) }
+                }
+                index.remove(name)
             }
-            index.remove(name)
         }
         saveIndex(ctx, index)
         prefs(ctx).edit().putBoolean("problem", false).apply()
+        if (later) worker.execute { Thread.sleep(SETTLE_MS); syncSoon(ctx) }
         if (failed > 0) "$failed document${if (failed == 1) "" else "s"} couldn't be copied." else null
     }
 
-    /** Writes over a copy this app made earlier, or replaces it if the folder can't overwrite. */
-    private fun write(ctx: Context, tree: Uri, parent: Uri, id: String, f: File): String {
-        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
-        val ok = runCatching {
-            ctx.contentResolver.openOutputStream(uri, "wt")?.use { o -> f.inputStream().use { it.copyTo(o) } } != null
-        }.getOrDefault(false)
-        if (ok) return id
-        // Some folders can't empty a file first; a fresh file avoids leaving old bytes behind.
-        runCatching { DocumentsContract.deleteDocument(ctx.contentResolver, uri) }
-        return create(ctx, parent, f)
+    /**
+     * Replaces a copy this app made earlier. The new copy is written in full under a temporary
+     * name first, so the old one is only removed once a complete new one exists.
+     */
+    private fun replace(ctx: Context, tree: Uri, parent: Uri, id: String, f: File): String {
+        val cr = ctx.contentResolver
+        val old = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+        val part = runCatching { create(ctx, parent, f, ".${f.name}.part", "application/octet-stream") }.getOrNull()
+        if (part != null) {
+            val partUri = DocumentsContract.buildDocumentUriUsingTree(tree, part)
+            val gone = runCatching { DocumentsContract.deleteDocument(cr, old) }.getOrDefault(false)
+            val renamed = if (gone) runCatching { DocumentsContract.renameDocument(cr, partUri, f.name) }.getOrNull() else null
+            if (renamed != null) return DocumentsContract.getDocumentId(renamed)
+            runCatching { DocumentsContract.deleteDocument(cr, partUri) }
+            if (gone) return create(ctx, parent, f, f.name)
+        }
+        // This folder can't rename files: write over the old copy instead.
+        val ok = runCatching { cr.openOutputStream(old, "wt")?.use { o -> f.inputStream().use { it.copyTo(o) } } != null }.getOrDefault(false)
+        if (!ok) throw IllegalStateException("The copy couldn't be updated")
+        return id
     }
 
-    private fun create(ctx: Context, parent: Uri, f: File): String {
-        val uri = DocumentsContract.createDocument(ctx.contentResolver, parent, MIME, f.name)
+    private fun create(ctx: Context, parent: Uri, f: File, name: String, mime: String = MIME): String {
+        val uri = DocumentsContract.createDocument(ctx.contentResolver, parent, mime, name)
             ?: throw IllegalStateException("The folder didn't take a new file")
         try {
             ctx.contentResolver.openOutputStream(uri, "w")?.use { o -> f.inputStream().use { it.copyTo(o) } }
@@ -216,22 +273,21 @@ object PhoneCopy {
         return DocumentsContract.getDocumentId(uri)
     }
 
-    private fun children(ctx: Context, tree: Uri): List<Child> {
-        val rootId = DocumentsContract.getTreeDocumentId(tree)
-        val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId)
+    private fun list(ctx: Context, tree: Uri, parentId: String, dirs: Boolean): List<Child> {
+        val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
         val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_MIME_TYPE)
         val out = ArrayList<Child>()
         ctx.contentResolver.query(uri, cols, null, null, null)?.use { c ->
             while (c.moveToNext()) {
-                if (c.getString(3) == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                if ((c.getString(3) == DocumentsContract.Document.MIME_TYPE_DIR) != dirs) continue
                 out.add(Child(c.getString(0), c.getString(1) ?: continue, if (c.isNull(2)) -1 else c.getLong(2)))
             }
         } ?: throw IllegalStateException("The folder can't be read")
         return out
     }
 
-    private fun entry(f: File, id: String) = JSONObject().put("id", id).put("lm", f.lastModified()).put("len", f.length())
+    private fun entry(id: String, lm: Long, len: Long) = JSONObject().put("id", id).put("lm", lm).put("len", len)
 
     private fun index(ctx: Context): JSONObject = runCatching { JSONObject(prefs(ctx).getString("index", "{}")!!) }.getOrDefault(JSONObject())
 

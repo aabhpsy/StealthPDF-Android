@@ -40,8 +40,8 @@ class HelpActivity : Activity() {
             "lost draft recover restore autosave crash closed"),
         Topic("copies", R.drawable.ic_download, "Keep copies on your phone",
             "Documents in StealthPDF live inside the app, and Android deletes them if the app is uninstalled. " +
-                "In the library menu, choose Copies on your phone and pick a folder: every document is copied there and kept up to date, including renames and deletions. " +
-                "After reinstalling, choose the same folder and StealthPDF offers to bring your documents back. Other apps that can see your files can see that folder.",
+                "In the library menu, choose Copies on your phone and pick a folder, such as Documents. StealthPDF makes its own StealthPDF folder inside it and keeps a copy of every document there, up to date with renames and deletions. Your other files in that folder are never touched. " +
+                "After reinstalling, choose the same folder again and StealthPDF offers to bring your documents back. Other apps that can see your files can see that folder.",
             "backup uninstall reinstall folder storage device save safe sync"),
         Topic("import", R.drawable.ic_upload_file, "Bring in PDFs and photos",
             "Tap Import to pick PDFs or photos from the phone. You can also share files to StealthPDF from another app, or open a PDF with it. " +

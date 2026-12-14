@@ -24,7 +24,8 @@ object EditDrafts {
     /** Placed signatures live here (not in the cache), so a kept draft still has its pictures. */
     fun sigDir(ctx: Context): File = File(dir(ctx), "signatures").apply { mkdirs() }
 
-    private fun stamp(doc: File) = "${doc.lastModified()}:${doc.length()}"
+    /** Identifies one exact version of a file. Taken when the file is opened, so a draft always matches what was on screen. */
+    fun stampOf(doc: File) = "${doc.lastModified()}:${doc.length()}"
     private fun planFile(ctx: Context, doc: File) = File(dir(ctx), doc.name + PLAN)
     private fun fillFile(ctx: Context, doc: File) = File(dir(ctx), doc.name + FILL)
 
@@ -36,16 +37,16 @@ object EditDrafts {
     private fun read(target: File, doc: File): JSONObject? {
         if (!target.exists()) return null
         val j = runCatching { JSONObject(target.readText()) }.getOrNull()
-        if (j == null || j.optString("stamp") != stamp(doc)) { target.delete(); return null }
+        if (j == null || j.optString("stamp") != stampOf(doc)) { target.delete(); return null }
         return j
     }
 
     // ---------- Page arrangement ----------
 
-    fun savePlan(ctx: Context, doc: File, refs: List<PageRef>) {
+    fun savePlan(ctx: Context, doc: File, stamp: String, refs: List<PageRef>) {
         val pages = JSONArray()
         for (r in refs) pages.put(JSONArray().put(r.source).put(r.rotation))
-        write(planFile(ctx, doc), JSONObject().put("stamp", stamp(doc)).put("pages", pages))
+        write(planFile(ctx, doc), JSONObject().put("stamp", stamp).put("pages", pages))
     }
 
     fun loadPlan(ctx: Context, doc: File): List<PageRef>? {
@@ -60,8 +61,8 @@ object EditDrafts {
 
     // ---------- Fill & sign ----------
 
-    fun saveFill(ctx: Context, doc: File, content: JSONObject) {
-        write(fillFile(ctx, doc), content.put("stamp", stamp(doc)))
+    fun saveFill(ctx: Context, doc: File, stamp: String, content: JSONObject) {
+        write(fillFile(ctx, doc), content.put("stamp", stamp))
     }
 
     fun loadFill(ctx: Context, doc: File): JSONObject? = read(fillFile(ctx, doc), doc)

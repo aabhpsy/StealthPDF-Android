@@ -303,17 +303,19 @@ object Ocr {
     }
 
     /**
-     * True when some of the first pages have no text that search or copy could find, as in a
+     * True when most of the first pages have no text that search or copy could find, as in a
      * scan. Used to suggest making the file searchable; looks at no more than [limit] pages.
+     * One blank page in a typed document, or a blank page left after reading, doesn't count.
      */
     fun lacksText(file: File, limit: Int = 6): Boolean = runCatching {
         PdfOps.open(file).use { doc ->
             val stripper = PDFTextStripper()
-            (0 until minOf(limit, doc.numberOfPages)).any { i ->
+            val n = minOf(limit, doc.numberOfPages)
+            n > 0 && (0 until n).count { i ->
                 stripper.startPage = i + 1
                 stripper.endPage = i + 1
                 runCatching { stripper.getText(doc) }.getOrDefault("").count { !it.isWhitespace() } < HAS_TEXT_CHARS
-            }
+            } * 2 > n
         }
     }.getOrDefault(false)
 

@@ -209,7 +209,7 @@ class MainActivity : Activity() {
             keepLater.text = "Stop copying"
         } else {
             keepTitle.text = "Keep a copy on your phone"
-            keepBody.text = "Documents here are deleted if StealthPDF is uninstalled. Choose a folder, and every document is copied there and kept up to date."
+            keepBody.text = "Documents here are deleted if StealthPDF is uninstalled. Choose a folder, such as Documents, and every document is copied into a StealthPDF folder there and kept up to date."
             keepLater.text = "Not now"
         }
     }

@@ -33,6 +33,10 @@ class DocumentActivity : Activity() {
     private var pdf: PdfPages? = null
     private var loadedStamp = 0L
     private var plan = PagePlan(0)
+    /** The exact version of the file the pages on screen came from. */
+    private var draftStamp = ""
+    /** True while page changes are being written, so no draft is kept from a half-saved state. */
+    private var saving = false
     private val selected = sortedSetOf<Int>()
     private var security = PdfOps.Security.NONE
 
@@ -178,9 +182,10 @@ class DocumentActivity : Activity() {
     override fun onPause() {
         super.onPause()
         // Unsaved page changes are kept, so closing the app or the phone stopping it loses nothing.
-        if (!::file.isInitialized || !file.exists()) return
+        // Before the pages have loaded (or while saving) there is nothing to keep, and a draft from earlier must stay.
+        if (!::file.isInitialized || !file.exists() || pdf == null || firstShow || saving) return
         if (isFinishing || plan.isUnchanged) EditDrafts.clearPlan(this, file)
-        else EditDrafts.savePlan(this, file, plan.list.toList())
+        else EditDrafts.savePlan(this, file, draftStamp, plan.list.toList())
     }
 
     override fun onDestroy() {
@@ -213,6 +218,7 @@ class DocumentActivity : Activity() {
         val stamp = file.lastModified() xor file.length()
         if (!force && pdf != null && stamp == loadedStamp) return
         actionBar?.title = file.nameWithoutExtension
+        val versionStamp = EditDrafts.stampOf(file)
         background({
             val sec = PdfOps.security(file)
             val pages = if (sec == PdfOps.Security.PASSWORD) null else PdfPages(file)
@@ -223,6 +229,7 @@ class DocumentActivity : Activity() {
                 pdf = pages
                 security = sec
                 loadedStamp = stamp
+                draftStamp = versionStamp
                 banner.visibility = if (sec == PdfOps.Security.RESTRICTED) View.VISIBLE else View.GONE
                 if (pages == null) {
                     info("Password needed", "This file needs its password before it can be shown. Open it again from the library to enter it.")
@@ -382,8 +389,10 @@ class DocumentActivity : Activity() {
     private fun savePlan(then: () -> Unit) {
         if (plan.isUnchanged) { then(); return }
         val refs = plan.list.toList()
+        saving = true
         busy("Saving…", { PdfOps.applyPlan(file, refs) }) { r ->
-            r.onSuccess { reload(force = true); then() }.onFailure { info("Couldn't save", it.friendly()) }
+            saving = false
+            r.onSuccess { EditDrafts.clearPlan(this, file); reload(force = true); then() }.onFailure { info("Couldn't save", it.friendly()) }
         }
     }
 

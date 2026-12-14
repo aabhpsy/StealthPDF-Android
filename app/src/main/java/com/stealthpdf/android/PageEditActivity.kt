@@ -68,6 +68,10 @@ class PageEditActivity : Activity() {
     private var rebuilt = false
     /** While the person is still deciding about kept changes, they aren't thrown away. */
     private var keptPending = false
+    /** The exact version of the file this screen opened, so a kept draft always matches it. */
+    private var draftStamp = ""
+    /** True while changes are being written into the file. */
+    private var saving = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -125,10 +129,10 @@ class PageEditActivity : Activity() {
     override fun onPause() {
         super.onPause()
         // What was typed, signed or stamped is kept until it's saved or discarded.
-        if (!::file.isInitialized || pdf == null) return
+        if (!::file.isInitialized || pdf == null || saving) return
         if (keptPending && !isFinishing) return
         if (isFinishing || !dirty) EditDrafts.clearFill(this, file)
-        else EditDrafts.saveFill(this, file, draftJson())
+        else EditDrafts.saveFill(this, file, draftStamp, draftJson())
     }
 
     override fun onDestroy() {
@@ -140,12 +144,14 @@ class PageEditActivity : Activity() {
     }
 
     private fun load() {
+        val versionStamp = EditDrafts.stampOf(file)
         background({
             if (PdfOps.security(file) == PdfOps.Security.PASSWORD) throw IllegalStateException("This file needs its password first.")
             Pair(PdfPages(file), PdfOps.readForm(file))
         }) { r ->
             r.onSuccess { (pages, info) ->
                 pdf = pages; form = info
+                draftStamp = versionStamp
                 page = page.coerceIn(0, pages.count - 1)
                 if (info.hasXfa) info("About this form", "This form was made in a special format that some apps can't fill reliably. If a box doesn't take your typing, use Add text instead.")
                 showPage()
@@ -423,8 +429,11 @@ class PageEditActivity : Activity() {
             }
         }
         val vals = HashMap(values)
+        saving = true
         busy("Saving…", { PdfOps.applyFillSign(file, out, vals, lock) }) { r ->
+            saving = false
             r.onSuccess { problems ->
+                EditDrafts.clearFill(this, file)
                 // The signatures are in the PDF now, so their working copies can go.
                 marks.filterIsInstance<EditMark.Sig>().forEach { runCatching { it.file.delete() } }
                 values.clear(); marks.clear()
@@ -464,8 +473,8 @@ class PageEditActivity : Activity() {
     /** Offers back changes left unsaved last time (or brings them back at once after Android stopped the app). */
     private fun offerKept() {
         val j = EditDrafts.loadFill(this, file) ?: return
-        if (rebuilt) { restoreKept(j, quiet = true); return }
         keptPending = true
+        if (rebuilt) { restoreKept(j, quiet = true); return }
         AlertDialog.Builder(this)
             .setTitle("Pick up where you left off?")
             .setMessage("You have changes to this document from earlier that weren't saved: what you typed, signed or stamped.")
