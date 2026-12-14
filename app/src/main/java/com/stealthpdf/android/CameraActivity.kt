@@ -107,7 +107,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         if (!single) ScanDrafts.hold(sessionDir)
         sessionDir.mkdirs()
         if (!single) ScanDrafts.setTarget(sessionDir, target)
-        savedInstanceState?.getStringArrayList("shots")?.let { list -> shots.addAll(list.map { File(it) }.filter { it.exists() }) }
+        savedInstanceState?.getStringArrayList("shots")?.let { list -> shots.addAll(list.map { File(sessionDir, File(it).name) }.filter { it.exists() }) }
 
         counter = shots.size + (sessionDir.list()?.size ?: 0)
         container = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }

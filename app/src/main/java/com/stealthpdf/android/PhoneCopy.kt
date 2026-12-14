@@ -11,6 +11,7 @@ import android.provider.DocumentsContract
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -35,10 +36,16 @@ object PhoneCopy {
     private const val SETTLE_MS = 3_000L
 
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "phone-copy").apply { priority = Thread.MIN_PRIORITY } }
+    private val timer = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "phone-copy-timer").apply { isDaemon = true } }
     private val queued = AtomicBoolean(false)
     private val lock = Any()
 
-    class Child(val id: String, val name: String, val size: Long)
+    /** A file in the folder. [size] is -1 when the folder doesn't say. */
+    class Child(val id: String, val name: String, val size: Long, val flags: Int = 0) {
+        val canRename get() = flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME != 0
+        /** True when this still looks like the copy the app wrote ([len] bytes), or the folder can't tell. */
+        fun matches(len: Long) = size < 0 || size == len
+    }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -136,7 +143,7 @@ object PhoneCopy {
                 if (!ok || !DocStore.isPdf(tmp)) continue
                 if (!tmp.renameTo(target)) { tmp.copyTo(target); tmp.delete() }
                 // Only a byte-for-byte match counts as the copy, so a different file is never overwritten.
-                if (target.length() == c.size) index.put(target.name, entry(c.id, target.lastModified(), target.length()))
+                if (c.matches(target.length())) index.put(target.name, entry(c.id, target.lastModified(), target.length()))
                 n++
             } finally {
                 tmp.delete()
@@ -202,31 +209,35 @@ object PhoneCopy {
             val e = index.optJSONObject(f.name)
             val copy = e?.optString("id")?.let { byId[it] }
             // The copy is still exactly what this app wrote, so it may be replaced or removed.
-            val ours = e != null && copy != null && copy.size == e.optLong("len")
+            val ours = e != null && copy != null && copy.matches(e.optLong("len"))
             if (ours && e!!.optLong("lm") == lm && e.optLong("len") == len) continue
             if (now - lm in 0 until SETTLE_MS) { later = true; continue }
             try {
-                val id = when {
-                    ours -> replace(ctx, tree, parent, copy!!.id, f)
+                val (id, written) = when {
+                    ours -> replace(ctx, tree, parent, copy!!, f)
                     // A same-named file of the same size is the copy from before (after a reinstall).
-                    byName[f.name]?.size == len -> byName.getValue(f.name).id
+                    copy == null && byName[f.name]?.size == len -> byName.getValue(f.name).id to len
+                    // Otherwise a new copy. A copy someone else changed since stays as it is, beside it.
                     else -> create(ctx, parent, f, f.name)
                 }
-                // If the document changed while it was being copied, copy it again next time.
-                if (f.lastModified() == lm && f.length() == len) index.put(f.name, entry(id, lm, len)) else later = true
+                // Record what was really written. If the document changed meanwhile, the time no
+                // longer matches, so the next run replaces this copy with the new version.
+                index.put(f.name, entry(id, lm, written))
+                if (f.lastModified() != lm || f.length() != len) later = true
             } catch (ex: Exception) {
                 failed++
             }
         }
         // Documents removed or renamed in the app: remove the copies this app made, if unchanged.
-        // An empty library next to a full list of copies looks like lost data, not a choice, so keep them.
+        // Many copies going at once (or every one) looks like lost data, not a choice, so they stay.
         val live = docs.map { it.name }.toSet()
-        if (docs.isNotEmpty() || index.length() <= 1) {
+        val going = index.keys().asSequence().count { it !in live }
+        if (going < 3 || going * 2 <= index.length()) {
             for (name in index.keys().asSequence().toList()) {
                 if (name in live) continue
                 val e = index.optJSONObject(name)
                 val copy = e?.optString("id")?.let { byId[it] }
-                if (e != null && copy != null && copy.size == e.optLong("len")) {
+                if (e != null && copy != null && copy.matches(e.optLong("len"))) {
                     runCatching { DocumentsContract.deleteDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, copy.id)) }
                 }
                 index.remove(name)
@@ -234,7 +245,7 @@ object PhoneCopy {
         }
         saveIndex(ctx, index)
         prefs(ctx).edit().putBoolean("problem", false).apply()
-        if (later) worker.execute { Thread.sleep(SETTLE_MS); syncSoon(ctx) }
+        if (later) timer.schedule({ syncSoon(ctx) }, SETTLE_MS, TimeUnit.MILLISECONDS)
         if (failed > 0) "$failed document${if (failed == 1) "" else "s"} couldn't be copied." else null
     }
 
@@ -242,46 +253,47 @@ object PhoneCopy {
      * Replaces a copy this app made earlier. The new copy is written in full under a temporary
      * name first, so the old one is only removed once a complete new one exists.
      */
-    private fun replace(ctx: Context, tree: Uri, parent: Uri, id: String, f: File): String {
+    private fun replace(ctx: Context, tree: Uri, parent: Uri, copy: Child, f: File): Pair<String, Long> {
         val cr = ctx.contentResolver
-        val old = DocumentsContract.buildDocumentUriUsingTree(tree, id)
-        val part = runCatching { create(ctx, parent, f, ".${f.name}.part", "application/octet-stream") }.getOrNull()
+        val old = DocumentsContract.buildDocumentUriUsingTree(tree, copy.id)
+        val part = if (copy.canRename) runCatching { create(ctx, parent, f, ".${f.name}.part", "application/octet-stream") }.getOrNull() else null
         if (part != null) {
-            val partUri = DocumentsContract.buildDocumentUriUsingTree(tree, part)
+            val partUri = DocumentsContract.buildDocumentUriUsingTree(tree, part.first)
             val gone = runCatching { DocumentsContract.deleteDocument(cr, old) }.getOrDefault(false)
             val renamed = if (gone) runCatching { DocumentsContract.renameDocument(cr, partUri, f.name) }.getOrNull() else null
-            if (renamed != null) return DocumentsContract.getDocumentId(renamed)
+            if (renamed != null) return DocumentsContract.getDocumentId(renamed) to part.second
             runCatching { DocumentsContract.deleteDocument(cr, partUri) }
             if (gone) return create(ctx, parent, f, f.name)
         }
         // This folder can't rename files: write over the old copy instead.
-        val ok = runCatching { cr.openOutputStream(old, "wt")?.use { o -> f.inputStream().use { it.copyTo(o) } } != null }.getOrDefault(false)
-        if (!ok) throw IllegalStateException("The copy couldn't be updated")
-        return id
+        val written = runCatching { cr.openOutputStream(old, "wt")?.use { o -> f.inputStream().use { it.copyTo(o) } } }.getOrNull()
+            ?: throw IllegalStateException("The copy couldn't be updated")
+        return copy.id to written
     }
 
-    private fun create(ctx: Context, parent: Uri, f: File, name: String, mime: String = MIME): String {
+    /** Writes a new file; returns its id and how many bytes went in. */
+    private fun create(ctx: Context, parent: Uri, f: File, name: String, mime: String = MIME): Pair<String, Long> {
         val uri = DocumentsContract.createDocument(ctx.contentResolver, parent, mime, name)
             ?: throw IllegalStateException("The folder didn't take a new file")
-        try {
+        val written = try {
             ctx.contentResolver.openOutputStream(uri, "w")?.use { o -> f.inputStream().use { it.copyTo(o) } }
                 ?: throw IllegalStateException("The new file couldn't be written")
         } catch (e: Exception) {
             runCatching { DocumentsContract.deleteDocument(ctx.contentResolver, uri) }
             throw e
         }
-        return DocumentsContract.getDocumentId(uri)
+        return DocumentsContract.getDocumentId(uri) to written
     }
 
     private fun list(ctx: Context, tree: Uri, parentId: String, dirs: Boolean): List<Child> {
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
         val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_MIME_TYPE)
+            DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_FLAGS)
         val out = ArrayList<Child>()
         ctx.contentResolver.query(uri, cols, null, null, null)?.use { c ->
             while (c.moveToNext()) {
                 if ((c.getString(3) == DocumentsContract.Document.MIME_TYPE_DIR) != dirs) continue
-                out.add(Child(c.getString(0), c.getString(1) ?: continue, if (c.isNull(2)) -1 else c.getLong(2)))
+                out.add(Child(c.getString(0), c.getString(1) ?: continue, if (c.isNull(2)) -1 else c.getLong(2), if (c.isNull(4)) 0 else c.getInt(4)))
             }
         } ?: throw IllegalStateException("The folder can't be read")
         return out

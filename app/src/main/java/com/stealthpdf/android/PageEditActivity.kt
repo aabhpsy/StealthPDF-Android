@@ -530,6 +530,8 @@ class PageEditActivity : Activity() {
     override fun onBackPressed() = leave()
 
     private fun leave() {
+        // Kept changes are still coming back; leaving now would throw them away.
+        if (keptPending) return
         if (!dirty) { finish(); return }
         AlertDialog.Builder(this).setTitle("Save your changes?")
             .setPositiveButton("Save") { _, _ -> save() }

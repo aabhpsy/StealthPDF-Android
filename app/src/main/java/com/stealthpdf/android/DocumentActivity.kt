@@ -392,7 +392,11 @@ class DocumentActivity : Activity() {
         saving = true
         busy("Saving…", { PdfOps.applyPlan(file, refs) }) { r ->
             saving = false
-            r.onSuccess { EditDrafts.clearPlan(this, file); reload(force = true); then() }.onFailure { info("Couldn't save", it.friendly()) }
+            r.onSuccess {
+                // The file now has these pages, so nothing on screen is unsaved any more.
+                plan = PagePlan(refs.size)
+                EditDrafts.clearPlan(this, file); reload(force = true); then()
+            }.onFailure { info("Couldn't save", it.friendly()) }
         }
     }
 
