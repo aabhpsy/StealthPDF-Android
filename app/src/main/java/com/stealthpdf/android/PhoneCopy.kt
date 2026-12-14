@@ -54,7 +54,9 @@ object PhoneCopy {
             val cm = e.optLong("cmod", -1)
             return when {
                 cs > 0 && size >= 0 -> size == cs
-                cm > 0 && modified > 0 -> modified == cm
+                // Some online folders change a file's time after uploading it, so a different time
+                // alone can't prove someone changed the copy: it is then "can't tell".
+                cm > 0 && modified > 0 -> if (modified == cm) true else null
                 else -> null
             }
         }
@@ -225,7 +227,8 @@ object PhoneCopy {
             // The copy is still what this app wrote, so it may be replaced. A folder that reports
             // neither size nor time can't say, so its copy is trusted by its id alone.
             val ours = e != null && copy != null && copy.isOurs(e) != false
-            if (ours && e!!.optLong("lm") == lm && e.optLong("len") == len) continue
+            // Nothing to do while the document is unchanged, even if the folder's copy was changed by someone else.
+            if (e != null && copy != null && e.optLong("lm") == lm && e.optLong("len") == len) continue
             if (now - lm in 0 until SETTLE_MS) { later = true; continue }
             try {
                 val (id, written) = when {
