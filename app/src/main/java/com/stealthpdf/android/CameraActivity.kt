@@ -304,6 +304,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         cameraThread = null
         cameraHandler = null
         capturing = false
+        if (::shutter.isInitialized) shutter.isEnabled = true
     }
 
     @SuppressLint("MissingPermission")
@@ -477,6 +478,8 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
             s.capture(previewRequest(dev, surface, CaptureRequest.CONTROL_AF_TRIGGER_START).build(), null, handler)
             handler.postDelayed(go, 1200)
         } catch (e: Exception) {
+            done = true
+            handler.removeCallbacks(go)
             shoot()
         }
     }
@@ -498,7 +501,14 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
             b.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
             s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(cs: CameraCaptureSession, req: CaptureRequest, res: TotalCaptureResult) = releaseFocus()
-                override fun onCaptureFailed(cs: CameraCaptureSession, req: CaptureRequest, f: CaptureFailure) = releaseFocus()
+                override fun onCaptureFailed(cs: CameraCaptureSession, req: CaptureRequest, f: CaptureFailure) {
+                    releaseFocus()
+                    Ui.main.post {
+                        capturing = false
+                        shutter.isEnabled = true
+                        toast("Couldn't take the picture. Try again.")
+                    }
+                }
             }, cameraHandler)
         } catch (e: Exception) {
             releaseFocus()

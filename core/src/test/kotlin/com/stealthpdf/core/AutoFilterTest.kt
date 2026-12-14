@@ -98,8 +98,8 @@ class AutoFilterTest {
         val w = 10; val h = 3
         val norm = IntArray(w * h) { 248 }
         val ink = BooleanArray(w * h)
-        ink[1 * w + 2] = true
-        norm[1 * w + 3] = 160   // faint, next to ink: kept
+        ink[1 * w + 2] = true; ink[1 * w + 4] = true
+        norm[1 * w + 3] = 160   // faint, between ink: kept
         norm[1 * w + 8] = 160   // faint, alone: stays paper
         Enhance.rescueFaintInk(ink, norm, w, h, 170)
         assertTrue(ink[1 * w + 3])

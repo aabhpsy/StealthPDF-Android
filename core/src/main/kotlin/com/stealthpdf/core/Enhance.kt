@@ -277,7 +277,7 @@ object Enhance {
         }
         val t = otsu(hist).coerceIn(110, 210)
         val ink = BooleanArray(pixels.size) { norm[it] <= t }
-        rescueFaintInk(ink, norm, width, height, min(228, t + 18))
+        rescueFaintInk(ink, norm, width, height, min(225, t + 15))
         despeckle(ink, width, height)
         for (i in pixels.indices) {
             pixels[i] = if (ink[i]) (0xFF shl 24) /* black */ else -0x1 /* white */
@@ -285,8 +285,8 @@ object Enhance {
     }
 
     /**
-     * Faint parts of strokes (a light pen, a worn print, the soft edge of a letter) are kept
-     * when they touch clear ink, so letters don't break up. Paper marks that touch no ink stay white.
+     * Faint parts of strokes (a light pen, a worn print, a thin join in a letter) are kept
+     * when they sit between clear ink, so letters don't break up. Paper marks that touch no ink stay white.
      */
     internal fun rescueFaintInk(ink: BooleanArray, norm: IntArray, w: Int, h: Int, weak: Int) {
         run {
@@ -294,16 +294,18 @@ object Enhance {
             for (y in 0 until h) for (x in 0 until w) {
                 val i = y * w + x
                 if (ink[i] || norm[i] > weak) continue
-                var touches = false
-                loop@ for (dy in -1..1) {
+                // Two or more inked neighbours: inside or along a stroke, not a soft halo around it,
+                // so small loops in letters and the gap under a headline stay open.
+                var n = 0
+                for (dy in -1..1) {
                     val yy = y + dy
                     if (yy !in 0 until h) continue
                     for (dx in -1..1) {
                         val xx = x + dx
-                        if (xx in 0 until w && ink[yy * w + xx]) { touches = true; break@loop }
+                        if (xx in 0 until w && ink[yy * w + xx]) n++
                     }
                 }
-                if (touches) add[i] = true
+                if (n >= 2) add[i] = true
             }
             for (i in add.indices) if (add[i]) ink[i] = true
         }
