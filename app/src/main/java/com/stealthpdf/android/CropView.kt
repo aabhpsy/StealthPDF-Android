@@ -26,7 +26,7 @@ import kotlin.math.min
 class CropView(ctx: Context) : View(ctx) {
 
     var bitmap: Bitmap? = null
-        set(v) { field = v; shader = null; requestLayout(); invalidate() }
+        set(v) { field = v; shader = null; dragging = -1; requestLayout(); invalidate() }
     var quad: Quad? = null
         set(v) { field = v; invalidate() }
     var onChanged: ((Quad) -> Unit)? = null

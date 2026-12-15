@@ -125,4 +125,40 @@ class AutoFilterTest {
         assertTrue(((px[mid + 15] shr 8) and 0xFF) < 80)   // stroke edge gets darker
         assertTrue(((px[mid + 13] shr 8) and 0xFF) >= 240) // paper beside it stays light
     }
+
+    /** Paper with gray, worn print (like a dot-matrix bank statement) and a blue logo. */
+    private fun fadedPrint(): IntArray {
+        val rnd = Random(21)
+        val px = IntArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            var v = 232
+            val ty = y % 22
+            if (ty in 8..10 && x in 30..370 && (x / 6) % 4 != 0) v = 160
+            val n = rnd.nextInt(-4, 5)
+            px[y * w + x] = if (y in 10..40 && x in 20..80) argb(40, 70, 170) else argb(v + n, v + n, v + n)
+        }
+        return px
+    }
+
+    private fun lum(p: Int) = GrayImage.luma(p)
+
+    @Test fun fadedPrintGetsDarkerAndPaperStaysWhite() {
+        val plain = fadedPrint()
+        val printAt = (75 * w) + 200 // a pixel of print, away from the logo
+        val paperAt = (15 * w) + 200
+        val before = lum(plain[printAt])
+        Enhance.apply(plain, w, h, ScanFilter.AUTO_COLOR)
+        assertTrue("print darkened: was $before, now ${lum(plain[printAt])}", lum(plain[printAt]) < 120)
+        assertTrue("paper stays white: ${lum(plain[paperAt])}", lum(plain[paperAt]) >= 245)
+        val logo = plain[25 * w + 50]
+        val r = (logo shr 16) and 0xFF; val b = logo and 0xFF
+        assertTrue("logo keeps a bright blue: $r, $b", b > 150 && b > r + 90)
+    }
+
+    @Test fun picturesKeepTheirTones() {
+        // A detailed photo fills the page: nothing is deepened.
+        val rnd = Random(5)
+        val px = IntArray(w * h) { val v = rnd.nextInt(60, 200); argb(v, v, v) }
+        assertEquals(0f, Enhance.textBoost(px, Enhance.background(px, w, h)), 0.01f)
+    }
 }

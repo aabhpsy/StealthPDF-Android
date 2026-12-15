@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 import kotlin.random.Random
 
 class EdgeDetectorTest {
@@ -71,6 +72,114 @@ class EdgeDetectorTest {
         assertNotNull(found)
         assertNear(truth, found!!, 12.0)
     }
+
+    /**
+     * A statement-like page: a strong table frame and a dark header band printed inside the
+     * paper, a title and punched holes in the margins outside the table.
+     */
+    private fun statement(w: Int, h: Int, paperQ: Quad, table: Quad, background: Int, seed: Int): GrayImage {
+        val img = scene(w, h, paperQ, paper = 228, table = background, seed = seed)
+        fun mark(x: Int, y: Int, v: Float) { if (x in 0 until w && y in 0 until h) img.data[y * w + x] = v }
+        // Thick table frame and a dark band across its top.
+        for (y in 0 until h) for (x in 0 until w) {
+            if (!inside(table, x + 0.5, y + 0.5)) continue
+            val nearEdge = !inside(table, x - 4.5, y + 0.5) || !inside(table, x + 5.5, y + 0.5) ||
+                !inside(table, x + 0.5, y - 4.5) || !inside(table, x + 0.5, y + 5.5)
+            val band = y < table.tl.y + h * 0.04
+            if (nearEdge || band) img.data[y * w + x] = 60f
+        }
+        // A title above the table and holes down both margins, all on the paper.
+        for (y in (paperQ.tl.y + h * 0.03).toInt()..(table.tl.y - h * 0.03).toInt()) for (x in (w * 0.45).toInt()..(table.tr.x - 2).toInt())
+            if ((x / 9) % 2 == 0 && (y / 5) % 3 == 0) mark(x, y, 50f)
+        for (k in 0 until 18) {
+            val cy = (paperQ.tl.y + (k + 0.5) * (paperQ.bl.y - paperQ.tl.y) / 18).toInt()
+            for (side in listOf(paperQ.tl.x + (table.tl.x - paperQ.tl.x) / 2, paperQ.tr.x - (paperQ.tr.x - table.tr.x) / 2)) {
+                for (dy in -6..6) for (dx in -6..6) if (dx * dx + dy * dy <= 30) mark(side.toInt() + dx, cy + dy, 70f)
+            }
+        }
+        return img
+    }
+
+    @Test fun findsPaperEdgeNotTheTableInside() {
+        val paper = Quad(Pt(120.0, 100.0), Pt(860.0, 120.0), Pt(850.0, 1110.0), Pt(110.0, 1090.0))
+        val table = Quad(Pt(200.0, 260.0), Pt(780.0, 270.0), Pt(775.0, 1010.0), Pt(195.0, 1000.0))
+        val found = EdgeDetector.detect(statement(960, 1200, paper, table, background = 150, seed = 11))
+        assertNotNull(found)
+        assertNear(paper, found!!, 16.0)
+    }
+
+    @Test fun neverCutsAPageThatRunsOffThePhoto() {
+        // The paper's right edge is outside the photo; the table's right border must not be taken for it.
+        val paper = Quad(Pt(100.0, 90.0), Pt(1100.0, 100.0), Pt(1100.0, 1130.0), Pt(90.0, 1120.0))
+        val table = Quad(Pt(190.0, 260.0), Pt(860.0, 265.0), Pt(860.0, 1040.0), Pt(185.0, 1035.0))
+        val found = EdgeDetector.detect(statement(960, 1200, paper, table, background = 120, seed = 12))
+        assertNotNull(found)
+        assertTrue("right side kept the margin: ${found!!.tr}, ${found.br}", found.tr.x > 930 && found.br.x > 930)
+        assertTrue("left edge found: ${found.tl}", abs(found.tl.x - 100.0) < 16 && abs(found.bl.x - 90.0) < 16)
+    }
+
+
+    @Test fun keepsAPageThatFillsThePhoto() {
+        // Paper fills the whole photo, with two printed rules across it and lines of text:
+        // the rules must not be taken for page edges.
+        val w = 640; val h = 800
+        val img = scene(w, h, Quad(Pt(-40.0, -40.0), Pt(680.0, -40.0), Pt(680.0, 840.0), Pt(-40.0, 840.0)), seed = 14)
+        for (y in 0 until h) for (x in 0 until w) {
+            if (y in 300..303 || y in 560..563) img.data[y * w + x] = 40f
+            if ((y % 26) in 10..13 && x in 60..580 && (x / 8) % 5 != 0) img.data[y * w + x] = 50f
+        }
+        val found = EdgeDetector.detect(img)
+        if (found != null) assertTrue("kept nearly the whole page: ${found.area()}", found.area() >= 0.85 * w * h)
+    }
+
+    @Test fun findsPaperOnLightWoodGrain() {
+        // A light wooden desk whose grain is about as bright as faint print.
+        val w = 960; val h = 1200
+        val paper = Quad(Pt(150.0, 120.0), Pt(820.0, 140.0), Pt(810.0, 1080.0), Pt(140.0, 1060.0))
+        val img = scene(w, h, paper, paper = 232, table = 190, seed = 15)
+        for (y in 0 until h) for (x in 0 until w) {
+            if (inside(paper, x + 0.5, y + 0.5)) continue
+            val streak = ((y + (kotlin.math.sin(x * 0.011) * 25).toInt()) * 2654435761L ushr 7) % 11
+            val grain = 18.0 * kotlin.math.sin(y * 0.21 + kotlin.math.sin(x * 0.013) * 3.0) + (streak - 5) * 3.5
+            img.data[y * w + x] = (190.0 + grain).toFloat()
+        }
+        val found = EdgeDetector.detect(img)
+        assertNotNull(found)
+        assertNear(paper, found!!, 16.0)
+    }
+
+    @Test fun keepsADarkHeaderBandAtThePageEdge() {
+        // A letterhead printed right along the top edge belongs to the page.
+        val w = 960; val h = 1200
+        val paper = Quad(Pt(150.0, 120.0), Pt(820.0, 140.0), Pt(810.0, 1080.0), Pt(140.0, 1060.0))
+        val img = scene(w, h, paper, paper = 230, table = 90, seed = 16)
+        for (y in 0 until h) for (x in 0 until w) {
+            if (inside(paper, x + 0.5, y + 0.5) && !inside(paper, x + 0.5, y - 60.5)) img.data[y * w + x] = 120f
+        }
+        val found = EdgeDetector.detect(img)
+        assertNotNull(found)
+        assertNear(paper, found!!, 16.0)
+    }
+
+    @Test fun findsPaperInUnevenLight() {
+        // Light falls off across the photo, so the far side of the page is much dimmer.
+        val w = 960; val h = 1200
+        val paper = Quad(Pt(150.0, 120.0), Pt(820.0, 140.0), Pt(810.0, 1080.0), Pt(140.0, 1060.0))
+        val img = scene(w, h, paper, paper = 232, table = 80, seed = 17)
+        for (y in 0 until h) for (x in 0 until w) img.data[y * w + x] *= (1f - 0.35f * x / w)
+        val found = EdgeDetector.detect(img)
+        assertNotNull(found)
+        assertNear(paper, found!!, 16.0)
+    }
+
+    @Test fun findsPaperOnALightTable() {
+        val paper = Quad(Pt(110.0, 95.0), Pt(530.0, 110.0), Pt(520.0, 700.0), Pt(100.0, 690.0))
+        val table = Quad(Pt(170.0, 220.0), Pt(470.0, 228.0), Pt(465.0, 640.0), Pt(165.0, 635.0))
+        val found = EdgeDetector.detect(statement(640, 800, paper, table, background = 185, seed = 13))
+        assertNotNull(found)
+        assertNear(paper, found!!, 12.0)
+    }
+
 
     @Test fun flatImageHasNoPage() {
         val rnd = Random(5)

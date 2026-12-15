@@ -24,7 +24,7 @@ class HelpActivity : Activity() {
     private val topics = listOf(
         Topic("scan", R.drawable.ic_document_scanner, "Scan paper",
             "Tap Scan in the library and hold the phone above the page; the edges are found for you. Take a picture of each page, then tap Done. " +
-                "Every page you take goes into one PDF. On the check screen you can fix the corners, turn a page or change its look, then save.",
+                "Every page you take goes into one PDF. On the check screen you can drag the corners and tap Done, turn a page or change its look, swipe sideways between pages, then save.",
             "camera photo picture document scanner multi page"),
         Topic("crisp", R.drawable.ic_auto_fix_high, "Get the sharpest scans",
             "Use daylight or a bright room, hold the phone flat above the page and keep it still until the picture is taken: the camera focuses on the page first, which takes a moment. " +
@@ -59,7 +59,7 @@ class HelpActivity : Activity() {
                 "To split a document, open it and choose Split in the menu.",
             "combine join separate divide"),
         Topic("fill", R.drawable.ic_text_fields, "Fill in a form",
-            "Open the document and tap Fill & sign. Tap a shaded box to type in it, or use Add text to put words anywhere. " +
+            "Open the document and tap Fill & sign. Tap a shaded box to type in it, or use Add text to put words anywhere. Drag it into place and tap Done. Swipe sideways to change pages. " +
                 "Tap what you added for bigger, smaller or a colour. When you save, you can lock the boxes (best for sending) or keep them editable.",
             "type form field write"),
         Topic("edit", R.drawable.ic_edit, "Change text already on the page",
