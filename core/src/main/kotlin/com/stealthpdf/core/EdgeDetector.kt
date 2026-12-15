@@ -85,9 +85,9 @@ object EdgeDetector {
         var acc = 0
         var cut = bins - 1
         while (cut > 0 && acc + hist[cut] < keep) { acc += hist[cut]; cut-- }
-        // Never so high that a soft paper edge (light paper on a light table) drops out just
-        // because bold print on the page makes stronger edges.
-        val threshold = max(min(cut.toFloat() / (bins - 1) * maxMag, maxMag * 0.15f), 40f)
+        // Capped so a soft paper edge (light paper on a light table) doesn't drop out just
+        // because bold print on the page makes much stronger edges.
+        val threshold = max(min(cut.toFloat() / (bins - 1) * maxMag, maxMag * 0.2f), 40f)
 
         val edge = BooleanArray(w * h)
         for (k in mag.indices) edge[k] = mag[k] >= threshold
@@ -158,13 +158,48 @@ object EdgeDetector {
                 // is better than cutting part of the page off.
                 val brightPage = medianInside(q, img) >= paper - max(18f, paper * 0.12f)
                 val cuts = sides.withIndex().any { (n, pair) ->
-                    sideLines[n].votes != 0 && pageContinuesPast(pair.first, pair.second, q, img, paper, brightPage)
+                    sideLines[n].votes != 0 && (pageContinuesPast(pair.first, pair.second, q, img, paper, brightPage) ||
+                        brightPage && notPaperInside(pair.first, pair.second, q, img, paper))
                 }
                 if (cuts) continue
                 bestScore = score; best = q
             }
         }
         return best?.clampedTo(w, h)
+    }
+
+    /**
+     * True when the band just inside the side [p]-[q] of [quad] is mostly not paper, so the
+     * side runs through what's around the page (wood grain, a shadow) rather than along its edge.
+     */
+    internal fun notPaperInside(p: Pt, q: Pt, quad: Quad, img: GrayImage, paper: Float): Boolean {
+        val cx = quad.corners.sumOf { it.x } / 4
+        val cy = quad.corners.sumOf { it.y } / 4
+        val len = p.dist(q)
+        if (len < 1.0) return false
+        var nx = -(q.y - p.y) / len
+        var ny = (q.x - p.x) / len
+        if (nx * ((p.x + q.x) / 2 - cx) + ny * ((p.y + q.y) / 2 - cy) < 0) { nx = -nx; ny = -ny }
+        val near = min(12.0, max(8.0, 0.06 * min(img.width, img.height)))
+        val brightCut = paper - max(18f, paper * 0.12f)
+        var valid = 0
+        var bright = 0
+        for (s in 0 until 28) {
+            val t = 0.08 + 0.84 * s / 27
+            val bx = p.x + (q.x - p.x) * t
+            val by = p.y + (q.y - p.y) * t
+            var d = 2.0
+            while (d <= near) {
+                val x = (bx - nx * d).roundToInt()
+                val y = (by - ny * d).roundToInt()
+                if (x in 0 until img.width && y in 0 until img.height) {
+                    valid++
+                    if (img[x, y] >= brightCut) bright++
+                }
+                d += 1.5
+            }
+        }
+        return valid > 0 && bright < valid * 0.35
     }
 
     /** How bright clean paper is in this photo: a high percentile of all its pixels. */
@@ -239,9 +274,12 @@ object EdgeDetector {
             }
         }
         if (valid < total * 0.3) return false
-        // Paper with print on it carries on past this side (dense print can be half ink).
-        if (bright > valid * 0.3 && ink > valid * 0.02) return true
+        // Paper with print on it carries on past this side.
+        if (bright > valid * 0.5 && ink > valid * 0.02) return true
         if (inValid == 0 || outNear == 0) return false
+        // Dense print can be half ink. A real paper edge has a clean margin just inside it,
+        // which also keeps grainy light wood beyond the edge from counting as print.
+        if (bright > valid * 0.3 && ink > valid * 0.02 && inBright < inValid * 0.9) return true
         // Clean paper on both sides: a printed line, not the paper's edge.
         if (bright > valid * 0.85 && inBright > inValid * 0.6) return true
         // On a light page, its own edge is never darker on the inside: that's a printed band.

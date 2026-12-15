@@ -132,6 +132,22 @@ class EdgeDetectorTest {
         if (found != null) assertTrue("kept nearly the whole page: ${found.area()}", found.area() >= 0.85 * w * h)
     }
 
+    @Test fun findsPaperOnLightWoodGrain() {
+        // A light wooden desk whose grain is about as bright as faint print.
+        val w = 960; val h = 1200
+        val paper = Quad(Pt(150.0, 120.0), Pt(820.0, 140.0), Pt(810.0, 1080.0), Pt(140.0, 1060.0))
+        val img = scene(w, h, paper, paper = 232, table = 190, seed = 15)
+        for (y in 0 until h) for (x in 0 until w) {
+            if (inside(paper, x + 0.5, y + 0.5)) continue
+            val streak = ((y + (kotlin.math.sin(x * 0.011) * 25).toInt()) * 2654435761L ushr 7) % 11
+            val grain = 18.0 * kotlin.math.sin(y * 0.21 + kotlin.math.sin(x * 0.013) * 3.0) + (streak - 5) * 3.5
+            img.data[y * w + x] = (190.0 + grain).toFloat()
+        }
+        val found = EdgeDetector.detect(img)
+        assertNotNull(found)
+        assertNear(paper, found!!, 16.0)
+    }
+
     @Test fun findsPaperOnALightTable() {
         val paper = Quad(Pt(110.0, 95.0), Pt(530.0, 110.0), Pt(520.0, 700.0), Pt(100.0, 690.0))
         val table = Quad(Pt(170.0, 220.0), Pt(470.0, 228.0), Pt(465.0, 640.0), Pt(165.0, 635.0))

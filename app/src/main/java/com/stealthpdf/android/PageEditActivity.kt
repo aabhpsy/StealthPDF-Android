@@ -827,6 +827,8 @@ class PageEditActivity : Activity() {
                 }
                 return true
             }
+            // No page on screen yet (it's loading): nothing to tap or move.
+            if (bmp == null || pageRect.isEmpty) return true
             scaler.onTouchEvent(e)
             taps.onTouchEvent(e)
             when (e.actionMasked) {

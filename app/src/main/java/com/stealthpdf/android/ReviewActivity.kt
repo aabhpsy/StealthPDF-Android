@@ -265,7 +265,11 @@ class ReviewActivity : Activity() {
                 crop.quad = q
                 // The old preview isn't recycled here: a result render may still be reading it.
                 applyMode()
-            }.onFailure { info("Couldn't open this picture", it.friendly()) }
+            }.onFailure {
+                // Don't render the previous page's picture under this page's number.
+                preview = null
+                info("Couldn't open this picture", it.friendly())
+            }
         }
     }
 

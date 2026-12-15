@@ -52,11 +52,11 @@ class PageSwipe(
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 // A second finger means a pinch: give the gesture back to the page.
-                val was = active
-                if (was) settle(0)
+                if (active) settle(0)
                 active = false
                 vetoed = true
-                return was
+                // The page sees this second finger, so its pinch starts normally.
+                return false
             }
             MotionEvent.ACTION_MOVE -> {
                 if (vetoed || e.pointerCount > 1) return active
@@ -78,7 +78,7 @@ class PageSwipe(
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                if (!active || vetoed) { done(); return false }
+                if (!active) { done(); return false }
                 track(e)
                 val t = tracker
                 t?.computeCurrentVelocity(1000)
