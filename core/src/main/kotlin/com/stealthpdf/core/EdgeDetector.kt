@@ -169,8 +169,9 @@ object EdgeDetector {
     }
 
     /**
-     * True when the band just inside the side [p]-[q] of [quad] is mostly not paper, so the
-     * side runs through what's around the page (wood grain, a shadow) rather than along its edge.
+     * True when the band just inside the side [p]-[q] of [quad] is mostly not paper and looks
+     * like what's outside, so the side runs through the desk (wood grain) rather than along
+     * the page's edge.
      */
     internal fun notPaperInside(p: Pt, q: Pt, quad: Quad, img: GrayImage, paper: Float): Boolean {
         val cx = quad.corners.sumOf { it.x } / 4
@@ -184,6 +185,9 @@ object EdgeDetector {
         val brightCut = paper - max(18f, paper * 0.12f)
         var valid = 0
         var bright = 0
+        var inSum = 0.0
+        var outN = 0
+        var outSum = 0.0
         for (s in 0 until 28) {
             val t = 0.08 + 0.84 * s / 27
             val bx = p.x + (q.x - p.x) * t
@@ -194,12 +198,19 @@ object EdgeDetector {
                 val y = (by - ny * d).roundToInt()
                 if (x in 0 until img.width && y in 0 until img.height) {
                     valid++
-                    if (img[x, y] >= brightCut) bright++
+                    val v = img[x, y]
+                    inSum += v
+                    if (v >= brightCut) bright++
                 }
+                val ox = (bx + nx * d).roundToInt()
+                val oy = (by + ny * d).roundToInt()
+                if (ox in 0 until img.width && oy in 0 until img.height) { outN++; outSum += img[ox, oy] }
                 d += 1.5
             }
         }
-        return valid > 0 && bright < valid * 0.35
+        // Only when it's the same surface on both sides: a band printed along the page's own
+        // edge, or a page in dim light, still differs from the desk beyond it.
+        return valid > 0 && outN > 0 && bright < valid * 0.35 && abs(inSum / valid - outSum / outN) < 20
     }
 
     /** How bright clean paper is in this photo: a high percentile of all its pixels. */

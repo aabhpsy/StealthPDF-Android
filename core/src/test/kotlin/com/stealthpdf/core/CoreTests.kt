@@ -148,6 +148,30 @@ class EdgeDetectorTest {
         assertNear(paper, found!!, 16.0)
     }
 
+    @Test fun keepsADarkHeaderBandAtThePageEdge() {
+        // A letterhead printed right along the top edge belongs to the page.
+        val w = 960; val h = 1200
+        val paper = Quad(Pt(150.0, 120.0), Pt(820.0, 140.0), Pt(810.0, 1080.0), Pt(140.0, 1060.0))
+        val img = scene(w, h, paper, paper = 230, table = 90, seed = 16)
+        for (y in 0 until h) for (x in 0 until w) {
+            if (inside(paper, x + 0.5, y + 0.5) && !inside(paper, x + 0.5, y - 60.5)) img.data[y * w + x] = 120f
+        }
+        val found = EdgeDetector.detect(img)
+        assertNotNull(found)
+        assertNear(paper, found!!, 16.0)
+    }
+
+    @Test fun findsPaperInUnevenLight() {
+        // Light falls off across the photo, so the far side of the page is much dimmer.
+        val w = 960; val h = 1200
+        val paper = Quad(Pt(150.0, 120.0), Pt(820.0, 140.0), Pt(810.0, 1080.0), Pt(140.0, 1060.0))
+        val img = scene(w, h, paper, paper = 232, table = 80, seed = 17)
+        for (y in 0 until h) for (x in 0 until w) img.data[y * w + x] *= (1f - 0.35f * x / w)
+        val found = EdgeDetector.detect(img)
+        assertNotNull(found)
+        assertNear(paper, found!!, 16.0)
+    }
+
     @Test fun findsPaperOnALightTable() {
         val paper = Quad(Pt(110.0, 95.0), Pt(530.0, 110.0), Pt(520.0, 700.0), Pt(100.0, 690.0))
         val table = Quad(Pt(170.0, 220.0), Pt(470.0, 228.0), Pt(465.0, 640.0), Pt(165.0, 635.0))

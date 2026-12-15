@@ -258,7 +258,6 @@ class ReviewActivity : Activity() {
             spinner.visibility = View.GONE
             loadingPage = false
             r.onSuccess { (bmp, q) ->
-                val old = preview
                 preview = bmp
                 p.quad = q
                 crop.bitmap = bmp
