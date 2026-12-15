@@ -53,6 +53,7 @@ class PageEditActivity : Activity() {
     private val values = LinkedHashMap<String, String>()
     private val marks = ArrayList<EditMark>()
     private var selected: EditMark? = null
+        set(v) { field = v; showSelection() }
     private val sigCache = HashMap<File, Bitmap>()
 
     private lateinit var canvasView: PageCanvas
@@ -62,6 +63,8 @@ class PageEditActivity : Activity() {
     private val runs = HashMap<Int, List<PdfText.Run>>()
     private val runsFailed = HashSet<Int>()
     private lateinit var pageLabel: TextView
+    private lateinit var hint: TextView
+    private lateinit var doneBtn: View
 
     private val dirty get() = values.isNotEmpty() || marks.isNotEmpty()
     /** True when Android rebuilt this screen (after stopping the app), so kept changes come back without asking. */
@@ -95,10 +98,17 @@ class PageEditActivity : Activity() {
         root.addFill(nav)
         canvasView = PageCanvas()
         root.addWeighted(canvasView)
-        val hint = label("Tap a box to fill it. Drag what you add to move it, tap it for options.", 13f, color = Ui.subtext(this)).apply {
-            gravity = Gravity.CENTER; setPadding(dp(12), dp(4), dp(12), dp(2))
+        val hintRow = hbox(8) {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(2))
+            hint = label(HINT, 13f, color = Ui.subtext(context)).apply { gravity = Gravity.CENTER }
+            addWeighted(hint)
+            // Finishes placing or moving text, a signature or a stamp.
+            doneBtn = pill("Done", filled = true, icon = R.drawable.ic_check) { selected = null; canvasView.invalidate() }
+                .apply { visibility = View.GONE; contentDescription = "Done with this item" }
+            addWrap(doneBtn, 2)
         }
-        root.addFill(hint)
+        root.addFill(hintRow)
         val bottom = hbox(10) {
             setBackgroundColor(Ui.card(context))
             addWeighted(toolButton(R.drawable.ic_text_fields, "Add text") { addText() }.narrow(), 1f, 2)
@@ -119,7 +129,13 @@ class PageEditActivity : Activity() {
             R.drawable.ic_signature to "Sign with your finger, or from a photo of your signature on paper.",
             R.drawable.ic_approval to "Stamp adds Approved, Paid, Draft and more, or your own words, with today's date.",
             R.drawable.ic_swipe to "Drag text, a signature or a stamp to move it. Pinch to zoom.",
+            R.drawable.ic_check to "Tap Done when it's in the right place.",
+            R.drawable.ic_chevron_right to "Swipe left or right on the page to change pages.",
         ))
+        if (Tips.seen(this, "fill_sign")) tipOnce("fill_sign_done_swipe", R.drawable.ic_check, "Two small changes", listOf(
+            R.drawable.ic_check to "After you add or move text, a signature or a stamp, tap Done when it's right.",
+            R.drawable.ic_chevron_right to "Swipe left or right on the page to change pages.",
+        )) else Tips.mark(this, "fill_sign_done_swipe")
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -161,6 +177,20 @@ class PageEditActivity : Activity() {
         }
     }
 
+    /** Shows Done and how to move or resize while something is picked, the usual hint otherwise. */
+    private fun showSelection() {
+        if (!::doneBtn.isInitialized) return
+        val m = selected
+        doneBtn.visibility = if (m != null) View.VISIBLE else View.GONE
+        val t = when (m) {
+            null -> if ((pdf?.count ?: 0) > 1) "$HINT Swipe sideways to change pages." else HINT
+            is EditMark.Boxed -> "Drag to move, drag the round corner to resize. Tap it for options."
+            else -> "Drag to move. Tap it for options."
+        }
+        // Called on every drag step, so only touch the label when the words change.
+        if (hint.text.toString() != t) hint.text = t
+    }
+
     private fun go(p: Int) {
         val n = pdf?.count ?: return
         if (p !in 0 until n) return
@@ -172,6 +202,7 @@ class PageEditActivity : Activity() {
     private fun showPage() {
         val pages = pdf ?: return
         pageLabel.text = "Page ${page + 1} of ${pages.count}"
+        showSelection()
         val want = min(2400, resources.displayMetrics.widthPixels * 2)
         val p = page
         Ui.worker.execute {
@@ -587,6 +618,10 @@ class PageEditActivity : Activity() {
 
         init { setBackgroundColor(Ui.surface(context)) }
 
+        private val swipe = PageSwipe(this,
+            canGo = { d -> page + d in 0 until (pdf?.count ?: 0) },
+            turn = { d -> setPage(null); go(page + d) })
+
         fun setPage(b: Bitmap?) {
             bmp = b; zoom = 1f; tx = 0f; ty = 0f
             layoutPage(); invalidate()
@@ -781,6 +816,16 @@ class PageEditActivity : Activity() {
         }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
+            // A sideways swipe turns the page, unless the page is zoomed in or something is being moved.
+            val mayTurn = zoom <= 1.01f && dragging == null && !scaler.isInProgress && e.pointerCount == 1
+            if (swipe.onTouch(e, mayTurn)) {
+                if (e.actionMasked == MotionEvent.ACTION_MOVE) {
+                    // Keep the tap detector from reading this as a tap or long press.
+                    val c = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
+                    taps.onTouchEvent(c); c.recycle()
+                }
+                return true
+            }
             scaler.onTouchEvent(e)
             taps.onTouchEvent(e)
             when (e.actionMasked) {
@@ -845,6 +890,7 @@ class PageEditActivity : Activity() {
     }
 
     companion object {
+        private const val HINT = "Tap a box to fill it."
         const val EXTRA_PAGE = "page"
         private const val REQ_SIG = 4301
     }

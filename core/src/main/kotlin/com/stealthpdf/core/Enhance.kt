@@ -2,6 +2,7 @@ package com.stealthpdf.core
 
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
 /** Look of a scanned page, like the filters in scanner apps. */
 enum class ScanFilter(val label: String) {
@@ -27,8 +28,8 @@ object Enhance {
         val bg = background(pixels, width, height)
         val used = if (filter == ScanFilter.AUTO) classifyAtFixedSize(pixels, width, height, bg) else filter
         when (used) {
-            ScanFilter.AUTO_COLOR -> { autoColor(pixels, bg); sharpen(pixels, width, height) }
-            ScanFilter.GRAYSCALE -> { gray(pixels, bg); sharpen(pixels, width, height) }
+            ScanFilter.AUTO_COLOR -> { autoColor(pixels, bg, deepenTable(textBoost(pixels, bg))); sharpen(pixels, width, height) }
+            ScanFilter.GRAYSCALE -> { gray(pixels, bg, deepenTable(textBoost(pixels, bg))); sharpen(pixels, width, height) }
             ScanFilter.BLACK_WHITE -> blackWhite(pixels, width, height, bg)
             else -> Unit
         }
@@ -248,21 +249,54 @@ object Enhance {
         return floatArrayOf(fr, fg, fb)
     }
 
-    private fun autoColor(pixels: IntArray, bg: FloatArray) {
+    /**
+     * How much faint print should be deepened: 1 on a page that is mostly paper with print
+     * on it, easing to 0 on a page that is mostly pictures or shading, which keeps its tones.
+     */
+    internal fun textBoost(pixels: IntArray, bg: FloatArray): Float {
+        var notPaper = 0
+        var n = 0
+        var i = 0
+        while (i < pixels.size) {
+            if (GrayImage.luma(pixels[i]) * 248f / bg[i] < 215f) notPaper++
+            n++
+            i += 3
+        }
+        if (n == 0) return 0f
+        val f = notPaper.toFloat() / n
+        return (1f - (f - 0.15f) / 0.25f).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Brightness curve for [boost]: white stays white, and gray print (worn ribbons, dot
+     * matrix, pencil) is pulled toward black so it reads clearly. Index is brightness 0..255.
+     */
+    internal fun deepenTable(boost: Float): IntArray {
+        val gamma = 1f + 0.9f * boost
+        return IntArray(256) { v -> GrayImage.clamp255(255f * (v / 255f).pow(gamma)) }
+    }
+
+    private fun autoColor(pixels: IntArray, bg: FloatArray, curve: IntArray) {
         val (fr, fg, fb) = paperBalance(pixels, bg)
         for (i in pixels.indices) {
             val p = pixels[i]
             val gain = 248f / bg[i]
-            val r = stretch(((p shr 16) and 0xFF) * gain * fr)
-            val g = stretch(((p shr 8) and 0xFF) * gain * fg)
-            val b = stretch((p and 0xFF) * gain * fb)
+            var r = stretch(((p shr 16) and 0xFF) * gain * fr)
+            var g = stretch(((p shr 8) and 0xFF) * gain * fg)
+            var b = stretch((p and 0xFF) * gain * fb)
+            // Deepen by brightness alone, so colours keep their hue.
+            val l = (r * 77 + g * 150 + b * 29) shr 8
+            if (l in 1..254) {
+                val k = curve[l].toFloat() / l
+                r = GrayImage.clamp255(r * k); g = GrayImage.clamp255(g * k); b = GrayImage.clamp255(b * k)
+            }
             pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
         }
     }
 
-    private fun gray(pixels: IntArray, bg: FloatArray) {
+    private fun gray(pixels: IntArray, bg: FloatArray, curve: IntArray) {
         for (i in pixels.indices) {
-            val v = stretch(GrayImage.luma(pixels[i]) * 248f / bg[i])
+            val v = curve[stretch(GrayImage.luma(pixels[i]) * 248f / bg[i])]
             pixels[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
         }
     }

@@ -1,5 +1,6 @@
 package com.stealthpdf.android
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
@@ -8,6 +9,7 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
@@ -67,7 +69,14 @@ class ReviewActivity : Activity() {
         actionBar?.setDisplayHomeAsUpEnabled(true)
         val root = vbox { setBackgroundColor(0xFF111416.toInt()) }
 
-        val stage = FrameLayout(this)
+        // Swipe sideways on the page to move between pages, in both views.
+        lateinit var swipe: PageSwipe
+        val stage = object : FrameLayout(this) {
+            @SuppressLint("ClickableViewAccessibility")
+            override fun onTouchEvent(e: MotionEvent): Boolean =
+                swipe.onTouch(e, pages.size > 1) || e.actionMasked == MotionEvent.ACTION_DOWN
+        }
+        swipe = PageSwipe(stage, canGo = { d -> index + d in pages.indices }, turn = { d -> go(index + d) })
         crop = CropView(this).apply { onChanged = { q -> pages[index].quad = q } }
         result = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(dp(16), dp(16), dp(16), dp(16)); visibility = View.GONE }
         spinner = ProgressBar(this).apply { visibility = View.GONE }
@@ -89,7 +98,7 @@ class ReviewActivity : Activity() {
         // Page tools.
         val tools = hbox(6) {
             addWeighted(darkPill("", R.drawable.ic_chevron_left) { go(index - 1) }.apply { contentDescription = "Previous page" }, 0.6f, 3)
-            modeBtn = darkPill("Show result", R.drawable.ic_visibility) { toggleMode() }
+            modeBtn = darkPill("Done", R.drawable.ic_check) { toggleMode() }
             addWeighted(modeBtn, 1.4f, 3)
             addWeighted(darkPill("Turn", R.drawable.ic_rotate_right) { turn() }, 1f, 3)
             addWeighted(darkPill("", R.drawable.ic_chevron_right) { go(index + 1) }.apply { contentDescription = "Next page" }, 0.6f, 3)
@@ -106,10 +115,18 @@ class ReviewActivity : Activity() {
         setContentView(root)
         fitSystemBars()
         go(index)
+        if (Tips.seen(this, "review")) {
+            // People who already know this screen hear about the new Done button and swiping once.
+            tipOnce("review_done_swipe", R.drawable.ic_check, "Two small changes", listOf(
+                R.drawable.ic_check to "Tap Done when the corners are right to see the cleaned page.",
+                R.drawable.ic_swipe to "Swipe left or right on the page to move between pages.",
+            ))
+        } else Tips.mark(this, "review_done_swipe")
         tipOnce("review", R.drawable.ic_auto_fix_high, "Check your pages", listOf(
             R.drawable.ic_crop_free to "Drag the round corners if the page edges are off.",
             R.drawable.ic_auto_fix_high to "Auto picks color, gray or black and white for each page. Tap another look to change it.",
-            R.drawable.ic_visibility to "Show result previews the cleaned page before you save.",
+            R.drawable.ic_check to "Tap Done when the corners are right to see the cleaned page. Edit corners takes you back.",
+            R.drawable.ic_swipe to "Swipe left or right on the page to move between pages.",
         ))
     }
 
@@ -270,8 +287,11 @@ class ReviewActivity : Activity() {
     }
 
     private fun applyMode() {
-        modeBtn.text = if (showResult) "Edit corners" else "Show result"
-        modeBtn.setCompoundDrawablesRelative(getDrawable(if (showResult) R.drawable.ic_crop_free else R.drawable.ic_visibility)!!.mutate().apply { setBounds(0, 0, dp(20), dp(20)) }, null, null, null)
+        // While the corners are being moved, the button finishes the crop and shows the page.
+        modeBtn.text = if (showResult) "Edit corners" else "Done"
+        modeBtn.contentDescription = if (showResult) "Edit corners" else "Done, show the cropped page"
+        modeBtn.background = roundRect(if (showResult) 0xFF2A3033.toInt() else Ui.ACCENT, dp(20).toFloat())
+        modeBtn.setCompoundDrawablesRelative(getDrawable(if (showResult) R.drawable.ic_crop_free else R.drawable.ic_check)!!.mutate().apply { setBounds(0, 0, dp(20), dp(20)) }, null, null, null)
         crop.visibility = if (showResult) View.GONE else View.VISIBLE
         result.visibility = if (showResult) View.VISIBLE else View.GONE
         if (showResult) refreshResult()
