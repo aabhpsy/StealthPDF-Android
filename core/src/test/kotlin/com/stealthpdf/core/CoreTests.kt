@@ -119,6 +119,19 @@ class EdgeDetectorTest {
     }
 
 
+    @Test fun keepsAPageThatFillsThePhoto() {
+        // Paper fills the whole photo, with two printed rules across it and lines of text:
+        // the rules must not be taken for page edges.
+        val w = 640; val h = 800
+        val img = scene(w, h, Quad(Pt(-40.0, -40.0), Pt(680.0, -40.0), Pt(680.0, 840.0), Pt(-40.0, 840.0)), seed = 14)
+        for (y in 0 until h) for (x in 0 until w) {
+            if (y in 300..303 || y in 560..563) img.data[y * w + x] = 40f
+            if ((y % 26) in 10..13 && x in 60..580 && (x / 8) % 5 != 0) img.data[y * w + x] = 50f
+        }
+        val found = EdgeDetector.detect(img)
+        if (found != null) assertTrue("kept nearly the whole page: ${found.area()}", found.area() >= 0.85 * w * h)
+    }
+
     @Test fun findsPaperOnALightTable() {
         val paper = Quad(Pt(110.0, 95.0), Pt(530.0, 110.0), Pt(520.0, 700.0), Pt(100.0, 690.0))
         val table = Quad(Pt(170.0, 220.0), Pt(470.0, 228.0), Pt(465.0, 640.0), Pt(165.0, 635.0))

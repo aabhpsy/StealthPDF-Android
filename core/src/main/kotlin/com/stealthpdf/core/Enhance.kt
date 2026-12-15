@@ -284,10 +284,13 @@ object Enhance {
             var r = stretch(((p shr 16) and 0xFF) * gain * fr)
             var g = stretch(((p shr 8) and 0xFF) * gain * fg)
             var b = stretch((p and 0xFF) * gain * fb)
-            // Deepen by brightness alone, so colours keep their hue.
+            // Deepen by brightness alone, so colours keep their hue, and mostly the gray
+            // print: strong colours (pen ink, stamps, logos) stay bright and colourful.
             val l = (r * 77 + g * 150 + b * 29) shr 8
-            if (l in 1..254) {
-                val k = curve[l].toFloat() / l
+            val hi = max(r, max(g, b))
+            if (l in 1..254 && hi > 0) {
+                val sat = (hi - min(r, min(g, b))).toFloat() / hi
+                val k = 1f - (1f - curve[l].toFloat() / l) * (1f - sat).coerceIn(0f, 1f)
                 r = GrayImage.clamp255(r * k); g = GrayImage.clamp255(g * k); b = GrayImage.clamp255(b * k)
             }
             pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b

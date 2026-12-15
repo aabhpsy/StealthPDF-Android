@@ -44,6 +44,8 @@ class ReviewActivity : Activity() {
     private var showResult = false
     private var lastFilter = ScanFilter.AUTO
     private var loadToken = 0
+    /** True while a page is loading, so corner moves on the previous page aren't saved to it. */
+    private var loadingPage = false
 
     private lateinit var crop: CropView
     private lateinit var result: ImageView
@@ -77,7 +79,7 @@ class ReviewActivity : Activity() {
                 swipe.onTouch(e, pages.size > 1) || e.actionMasked == MotionEvent.ACTION_DOWN
         }
         swipe = PageSwipe(stage, canGo = { d -> index + d in pages.indices }, turn = { d -> go(index + d) })
-        crop = CropView(this).apply { onChanged = { q -> pages[index].quad = q } }
+        crop = CropView(this).apply { onChanged = { q -> if (!loadingPage) pages[index].quad = q } }
         result = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(dp(16), dp(16), dp(16), dp(16)); visibility = View.GONE }
         spinner = ProgressBar(this).apply { visibility = View.GONE }
         stage.addView(crop, FrameLayout.LayoutParams(-1, -1))
@@ -243,6 +245,10 @@ class ReviewActivity : Activity() {
         actionBar?.title = if (pages.size > 1) "Check pages" else "Check page"
         highlightFilter(p.filter)
         spinner.visibility = View.VISIBLE
+        // Don't show the previous page under the new page's number while it loads.
+        loadingPage = true
+        crop.bitmap = null; crop.quad = null
+        result.setImageDrawable(null)
         background({
             val bmp = ScanProcessor.decodeUpright(p.photo, ScanProcessor.PREVIEW_MAX)
             val q = p.quad ?: ScanProcessor.detect(bmp)
@@ -250,6 +256,7 @@ class ReviewActivity : Activity() {
         }) { r ->
             if (token != loadToken) { r.getOrNull()?.first?.recycle(); return@background }
             spinner.visibility = View.GONE
+            loadingPage = false
             r.onSuccess { (bmp, q) ->
                 val old = preview
                 preview = bmp
@@ -298,7 +305,7 @@ class ReviewActivity : Activity() {
     }
 
     private fun refreshResult() {
-        if (!showResult) return
+        if (!showResult || loadingPage) return
         val src = preview ?: return
         val p = pages[index]
         val q = p.quad ?: return

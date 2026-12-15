@@ -32,8 +32,6 @@ object EdgeDetector {
     private const val MAX_LINES = 28
     /** Edge backing given to a side that runs along the photo's own border, which shows no edge. */
     private const val BORDER_SUPPORT = 0.3
-    /** Score kept by a quad with a side that cuts through the page. */
-    private const val CUT_PENALTY = 0.3
 
     private val cosT = DoubleArray(THETA_STEPS) { cos(it * PI / THETA_STEPS) }
     private val sinT = DoubleArray(THETA_STEPS) { sin(it * PI / THETA_STEPS) }
@@ -132,6 +130,10 @@ object EdgeDetector {
                 val areaFrac = q.area() / imgArea
                 if (areaFrac < 0.12) continue
                 if (!anglesReasonable(q)) continue
+                // Even with every side fully supported this can't beat the best so far.
+                var ceiling = 0.6 + 0.4 * sqrt(areaFrac)
+                repeat(borders) { ceiling *= 0.85 }
+                if (ceiling <= bestScore) continue
 
                 val sides = listOf(tl to tr, tr to br, br to bl, bl to tl)
                 var weighted = 0.0
@@ -151,14 +153,15 @@ object EdgeDetector {
                 // Real edges are preferred to the photo's border when both fit.
                 repeat(borders) { score *= 0.85 }
                 if (score <= bestScore) continue
-                // Only now look past each side (costlier): a side that cuts through the page loses.
+                // Only now look past each side (costlier). A side that cuts through the page rules
+                // the shape out: with nothing better, the caller keeps the whole photo, which
+                // is better than cutting part of the page off.
                 val brightPage = medianInside(q, img) >= paper - max(18f, paper * 0.12f)
-                for ((n, pair) in sides.withIndex()) {
-                    if (sideLines[n].votes == 0) continue
-                    if (pageContinuesPast(pair.first, pair.second, q, img, paper, brightPage)) score *= CUT_PENALTY
-                    if (score <= bestScore) break
+                val cuts = sides.withIndex().any { (n, pair) ->
+                    sideLines[n].votes != 0 && pageContinuesPast(pair.first, pair.second, q, img, paper, brightPage)
                 }
-                if (score > bestScore) { bestScore = score; best = q }
+                if (cuts) continue
+                bestScore = score; best = q
             }
         }
         return best?.clampedTo(w, h)
@@ -236,8 +239,8 @@ object EdgeDetector {
             }
         }
         if (valid < total * 0.3) return false
-        // Paper with print on it carries on past this side.
-        if (bright > valid * 0.5 && ink > valid * 0.02) return true
+        // Paper with print on it carries on past this side (dense print can be half ink).
+        if (bright > valid * 0.3 && ink > valid * 0.02) return true
         if (inValid == 0 || outNear == 0) return false
         // Clean paper on both sides: a printed line, not the paper's edge.
         if (bright > valid * 0.85 && inBright > inValid * 0.6) return true
@@ -278,7 +281,9 @@ object EdgeDetector {
             val p = c[i]
             val e = c[(i + 1) % 4]
             val len = p.dist(e)
-            val onBorder = (abs(p.x - e.x) < 2 && (p.x < 2 || p.x > w - 3)) || (abs(p.y - e.y) < 2 && (p.y < 2 || p.y > h - 3))
+            // A side on the photo's border (from the small copy, so up to [scale] pixels in) stays put.
+            val tol = scale + 2
+            val onBorder = (abs(p.x - e.x) < 2 && (p.x < tol || p.x > w - 1 - tol)) || (abs(p.y - e.y) < 2 && (p.y < tol || p.y > h - 1 - tol))
             if (len < 20 || onBorder) { fitted.add(null); continue }
             val nx = -(e.y - p.y) / len
             val ny = (e.x - p.x) / len

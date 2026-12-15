@@ -624,6 +624,7 @@ class PageEditActivity : Activity() {
 
         fun setPage(b: Bitmap?) {
             bmp = b; zoom = 1f; tx = 0f; ty = 0f
+            if (b == null) pageRect.setEmpty()
             layoutPage(); invalidate()
         }
 

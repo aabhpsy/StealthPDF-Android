@@ -26,6 +26,8 @@ class PageSwipe(
     private var downY = 0f
     private var tracker: VelocityTracker? = null
     private var vetoed = false
+    /** A page turn whose slide-out is still running; a new touch finishes it at once. */
+    private var pending = 0
 
     /** True while the current touch is a page swipe. */
     var active = false
@@ -41,13 +43,20 @@ class PageSwipe(
                 tracker = VelocityTracker.obtain()
                 track(e)
                 target.animate().cancel()
+                // A cancelled slide-out skips its end action, so turn the page now.
+                val d = pending
+                pending = 0
+                if (d != 0) turn(d)
                 target.translationX = 0f; target.alpha = 1f
                 return false
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
-                if (active) settle(0)
+                // A second finger means a pinch: give the gesture back to the page.
+                val was = active
+                if (was) settle(0)
+                active = false
                 vetoed = true
-                return false
+                return was
             }
             MotionEvent.ACTION_MOVE -> {
                 if (vetoed || e.pointerCount > 1) return active
@@ -69,7 +78,7 @@ class PageSwipe(
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                if (!active) { done(); return false }
+                if (!active || vetoed) { done(); return false }
                 track(e)
                 val t = tracker
                 t?.computeCurrentVelocity(1000)
@@ -112,7 +121,10 @@ class PageSwipe(
             target.animate().translationX(0f).alpha(1f).setDuration(160).start()
             return
         }
+        pending = dir
         target.animate().translationX(-dir * w).alpha(0f).setDuration(140).withEndAction {
+            if (pending != dir) return@withEndAction
+            pending = 0
             turn(dir)
             target.translationX = dir * w * 0.3f
             target.animate().translationX(0f).alpha(1f).setDuration(180).start()

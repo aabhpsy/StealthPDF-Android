@@ -152,7 +152,7 @@ class AutoFilterTest {
         assertTrue("paper stays white: ${lum(plain[paperAt])}", lum(plain[paperAt]) >= 245)
         val logo = plain[25 * w + 50]
         val r = (logo shr 16) and 0xFF; val b = logo and 0xFF
-        assertTrue("logo keeps its blue", b > r + 60)
+        assertTrue("logo keeps a bright blue: $r, $b", b > 150 && b > r + 90)
     }
 
     @Test fun picturesKeepTheirTones() {
