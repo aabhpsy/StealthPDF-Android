@@ -40,6 +40,16 @@ class PersonalDetailsTest {
         assertEquals(listOf("Ghimire", "GHIMIRE"), found("Mr Ghimire and GHIMIRE", DetailKind.WORDS, words = listOf("ghimire")))
     }
 
+    @Test fun typedWordsAreWholeWordsWithAnySpacing() {
+        assertTrue(found("a program here", DetailKind.WORDS, words = listOf("ram")).isEmpty())
+        assertEquals(listOf("Aabhash  Ghimire"), found("By Aabhash  Ghimire.", DetailKind.WORDS, words = listOf("aabhash ghimire")))
+    }
+
+    @Test fun statementColumnsAreNotPhones() {
+        assertTrue(found("1 500.00 2 300.00", DetailKind.PHONE).isEmpty())
+        assertTrue(found("Paid 2026-12-19 12:30 today", DetailKind.PHONE).isEmpty())
+    }
+
     @Test fun overlapsKeepTheLongest() {
         val hits = PersonalDetails.find("4111-1111-1111-1111", setOf(DetailKind.CARD, DetailKind.PHONE))
         assertEquals(1, hits.size)

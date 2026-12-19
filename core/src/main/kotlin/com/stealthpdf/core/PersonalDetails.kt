@@ -24,7 +24,9 @@ data class DetailHit(val start: Int, val length: Int, val kind: DetailKind) {
 object PersonalDetails {
     private val email = Regex("""(?<![\w.+-])[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,}""")
     private val url = Regex("""(?<![\w@])(?:https?://|www\.)[^\s<>"]+""", RegexOption.IGNORE_CASE)
-    private val digitRun = Regex("""(?<![\w])\+?\(?\d[\d\s().\-]{5,}\d(?![\w])""")
+    // Digits split by single spaces, dashes, dots or brackets; at most 24 characters, so columns of
+    // figures don't join into one "number".
+    private val digitRun = Regex("""(?<![\w])\+?\(?\d(?:[\d().\-]| (?=[\d(])){5,22}\d(?![\w])""")
     private val iban = Regex("""(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,30}(?![A-Za-z0-9])""")
     private const val MONTH = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
     private val date = Regex(
@@ -40,12 +42,11 @@ object PersonalDetails {
         val hits = ArrayList<DetailHit>()
         if (text.isEmpty()) return hits
         if (DetailKind.WORDS in kinds) {
+            // Whole words only ("Ram" doesn't match inside "program"), any spacing between them.
             for (w in words.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }) {
-                var at = text.indexOf(w, 0, ignoreCase = true)
-                while (at >= 0) {
-                    hits += DetailHit(at, w.length, DetailKind.WORDS)
-                    at = text.indexOf(w, at + w.length, ignoreCase = true)
-                }
+                val pattern = w.split(Regex("\\s+")).joinToString("\\s+") { Regex.escape(it) }
+                Regex("(?<![\\p{L}\\d])$pattern(?![\\p{L}\\d])", RegexOption.IGNORE_CASE)
+                    .findAll(text).forEach { hits += DetailHit(it.range.first, it.value.length, DetailKind.WORDS) }
             }
         }
         if (DetailKind.EMAIL in kinds) email.findAll(text).forEach { hits += DetailHit(it.range.first, it.value.length, DetailKind.EMAIL) }
@@ -96,7 +97,9 @@ object PersonalDetails {
 
     private fun looksLikePhone(run: String, digits: String): Boolean {
         if (digits.length !in 7..15) return false
-        date.find(run)?.let { if (it.range.first == 0 && it.value.length == run.length) return false }
+        if (date.containsMatchIn(run)) return false
+        // Money in columns (1 500.00 2 300.00) rather than a phone.
+        if (Regex("""\.\d{2}(?: |$)""").containsMatchIn(run)) return false
         val separated = run.any { it == ' ' || it == '-' || it == '.' || it == '(' } || run.startsWith("+")
         if (!separated && digits.length < 10) return false
         if ('.' in run && ' ' !in run && '-' !in run && !run.startsWith("+")) return false

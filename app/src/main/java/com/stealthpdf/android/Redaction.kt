@@ -67,6 +67,7 @@ object Redaction {
     private val OPEN_ACTION = COSName.getPDFName("OpenAction")
     private val ACRO_FORM = COSName.getPDFName("AcroForm")
     private val OUTLINES = COSName.getPDFName("Outlines")
+    private val RECT = COSName.getPDFName("Rect")
     private val N_NEXT = COSName.getPDFName("Next")
     private val N_FIRST = COSName.getPDFName("First")
     private val N_TITLE = COSName.getPDFName("Title")
@@ -91,19 +92,49 @@ object Redaction {
                 if (cancelled()) break
                 val (pw, ph) = PdfOps.displaySize(doc.getPage(i))
                 if (pw <= 0f || ph <= 0f) continue
-                val (text, boxes) = readPage(doc, i)
+                val page = doc.getPage(i)
+                val (text, boxes) = readPage(doc, i, page.rotation)
                 for (hit in PersonalDetails.find(text, kinds, words)) {
                     val rects = lines(boxes, hit.start, hit.end).mapNotNull { fraction(it, pw, ph) }
                     // Text outside the visible area has no box; its page is still redrawn, which removes it.
                     found += Match(i, hit.kind, text.substring(hit.start, hit.end), rects)
+                }
+                // Form values and comment text aren't part of the page's text: look at them too, and
+                // cover the whole box they're drawn in.
+                val annots = page.cosObject.getDictionaryObject(COSName.ANNOTS) as? COSArray
+                if (annots != null) for (j in 0 until annots.size()) {
+                    val a = annots.getObject(j) as? COSDictionary ?: continue
+                    val value = annotationText(a) ?: continue
+                    val hits = PersonalDetails.find(value, kinds, words)
+                    if (hits.isEmpty()) continue
+                    val r = (a.getDictionaryObject(RECT) as? COSArray)?.toFloatArray()
+                    val box = if (r != null && r.size == 4) {
+                        val d = PdfOps.toDisplayRect(page, floatArrayOf(min(r[0], r[2]), min(r[1], r[3]), Math.abs(r[2] - r[0]), Math.abs(r[3] - r[1])))
+                        fraction(RectF(d[0], d[1], d[2], d[3]), pw, ph)
+                    } else null
+                    for (hit in hits) found += Match(i, hit.kind, value.substring(hit.start, hit.end), listOfNotNull(box))
                 }
             }
         }
         return found
     }
 
+    // What a form box or comment holds as text: a field's value, or a comment's words.
+    private fun annotationText(a: COSDictionary): String? {
+        if (a.getCOSName(COSName.SUBTYPE) == WIDGET) {
+            var f: COSDictionary? = a
+            var depth = 0
+            while (f != null && depth++ < 16) {
+                (f.getDictionaryObject(N_V) as? COSString)?.let { return it.string }
+                f = f.getDictionaryObject(COSName.PARENT) as? COSDictionary
+            }
+            return null
+        }
+        return (a.getDictionaryObject(N_CONTENTS) as? COSString)?.string
+    }
+
     // The page's text, and for each character its box in points on the page as shown (NaN for added spaces).
-    private fun readPage(doc: PDDocument, index: Int): Pair<String, FloatArray> {
+    private fun readPage(doc: PDDocument, index: Int, rotation: Int): Pair<String, FloatArray> {
         val sb = StringBuilder()
         var boxes = FloatArray(1024)
         var n = 0
@@ -115,7 +146,16 @@ object Redaction {
             override fun writeString(text: String?, textPositions: MutableList<TextPosition>?) {
                 for (p in textPositions ?: return) {
                     val u = p.unicode ?: continue
-                    for (ch in u) add(ch, p.x, p.y - p.heightDir, p.x + p.widthDirAdj, p.y)
+                    // Tall enough for capitals and tails (g, p, @), even when the font reports no height.
+                    val h = max(p.heightDir, p.fontSizeInPt * 0.75f)
+                    val upright = (((p.dir - rotation).roundToInt() % 360) + 360) % 360 == 0
+                    if (upright) {
+                        for (ch in u) add(ch, p.x, p.y - h, p.x + p.widthDirAdj, p.y + h * 0.35f)
+                    } else {
+                        // Turned on screen (side labels, rotated headers): a square around the glyph.
+                        val sz = max(h, p.fontSizeInPt)
+                        for (ch in u) add(ch, p.x - sz, p.y - sz, p.x + sz, p.y + sz)
+                    }
                 }
             }
             override fun writeWordSeparator() { add(' ', Float.NaN, Float.NaN, Float.NaN, Float.NaN) }
@@ -149,7 +189,7 @@ object Redaction {
 
     // Points to fractions of the page, with a little room around; null when nothing of it shows.
     private fun fraction(r: RectF, pw: Float, ph: Float): RectF? {
-        val pad = max(0.5f, r.height() * 0.12f)
+        val pad = max(0.5f, r.height() * 0.08f)
         val l = max(0f, r.left - 1f); val rr = min(pw, r.right + 1f)
         val t = max(0f, r.top - pad); val bb = min(ph, r.bottom + pad)
         if (rr <= l || bb <= t) return null
@@ -183,7 +223,7 @@ object Redaction {
                 val oldResources = Collections.newSetFromMap(IdentityHashMap<COSBase, Boolean>())
                 for ((index, boxes) in byPage) {
                     redraw(doc, renderer, index, boxes, dropped, oldResources)
-                    areas += boxes.size
+                    areas += chosen.count { it.page == index }
                 }
                 var pages = byPage.size
                 // Pages sharing resources with a redrawn page keep only what they draw; one whose
@@ -191,7 +231,13 @@ object Redaction {
                 if (byPage.isNotEmpty()) for (i in 0 until doc.numberOfPages) {
                     if (i in byPage) continue
                     val page = doc.getPage(i)
-                    if (!keepOnlyUsed(page) && shares(page, oldResources)) { redraw(doc, renderer, i, emptyList(), dropped, oldResources); pages++ }
+                    if (!keepOnlyUsed(page) && shares(page, oldResources)) { redraw(doc, renderer, i, emptyList(), dropped, oldResources); pages++; continue }
+                    // A comment's drawn look that borrows a redrawn page's resources loses its look.
+                    (page.cosObject.getDictionaryObject(COSName.ANNOTS) as? COSArray)?.let { a ->
+                        for (j in 0 until a.size()) (a.getObject(j) as? COSDictionary)?.let { an ->
+                            if (borrowsOld(an.getDictionaryObject(N_AP), oldResources, 0)) an.removeItem(N_AP)
+                        }
+                    }
                 }
 
                 val skip = byPage.keys
@@ -214,6 +260,13 @@ object Redaction {
                     catalog.removeItem(OPEN_ACTION)
                     catalog.removeItem(N_AA)
                     catalog.removeItem(PIECE_INFO)
+                    catalog.removeItem(COSName.getPDFName("AF"))
+                    for (p in doc.pages) {
+                        p.cosObject.removeItem(N_AA)
+                        val pa = p.cosObject.getDictionaryObject(COSName.ANNOTS) as? COSArray ?: continue
+                        for (j in pa.size() - 1 downTo 0)
+                            if ((pa.getObject(j) as? COSDictionary)?.getCOSName(COSName.SUBTYPE) == COSName.getPDFName("FileAttachment")) pa.remove(j)
+                    }
                 } else {
                     for (k in info.keySet().toList())
                         if (containsAny((info.getDictionaryObject(k) as? COSString)?.string, texts)) info.removeItem(k)
@@ -259,8 +312,9 @@ object Redaction {
                 }
             }
 
-            val lossless = LosslessFactory.createFromImage(doc, pic)
+            pic.setHasAlpha(false)   // no see-through mask needed: the page is solid
             val jpeg = JPEGFactory.createFromImage(doc, pic, 0.9f)
+            val lossless = LosslessFactory.createFromImage(doc, pic)
             // Lossless keeps text crisp; JPEG only when it saves a good deal (photos and scans).
             val img = if (jpeg.cosObject.length < lossless.cosObject.length * 0.6) jpeg else lossless
 
@@ -297,7 +351,8 @@ object Redaction {
         // Old files let a drawing without resources of its own use the page's; leave those pages be.
         for (k in used) {
             val f = xo.getDictionaryObject(k) as? COSDictionary ?: continue
-            if (f.getCOSName(COSName.SUBTYPE) == N_FORM && !f.containsKey(COSName.RESOURCES)) return false
+            // A drawing using the page's own resources would keep everything in them reachable.
+            if (f.getCOSName(COSName.SUBTYPE) == N_FORM && (!f.containsKey(COSName.RESOURCES) || f.getDictionaryObject(COSName.RESOURCES) === res)) return false
         }
         val own = COSDictionary()
         for (k in res.keySet()) if (k != COSName.XOBJECT) own.setItem(k, res.getItem(k))
@@ -306,6 +361,13 @@ object Redaction {
         own.setItem(COSName.XOBJECT, ownX)
         page.cosObject.setItem(COSName.RESOURCES, own)
         return true
+    }
+
+    private fun borrowsOld(ap: COSBase?, old: Set<COSBase>, depth: Int): Boolean {
+        if (ap !is COSDictionary || depth > 3) return false
+        val res = ap.getDictionaryObject(COSName.RESOURCES)
+        if (res != null && (res in old || (res as? COSDictionary)?.getDictionaryObject(COSName.XOBJECT) in old)) return true
+        return ap.keySet().any { borrowsOld(ap.getDictionaryObject(it), old, depth + 1) }
     }
 
     private fun shares(page: PDPage, old: Set<COSBase>): Boolean {
@@ -433,7 +495,7 @@ object Redaction {
             true
         }
     } catch (e: Exception) {
-        false
+        throw IllegalStateException("The redacted copy couldn't be read back to check it, so it wasn't saved.", e)
     }
 
     private fun containsAny(value: String?, texts: List<String>): Boolean =
@@ -491,8 +553,16 @@ private fun Activity.pickAndRedact(f: File, found: List<Redaction.Match>, done: 
             val chosen = found.filterIndexed { i, _ -> checked[i] }
             if (chosen.isEmpty()) { toast("Nothing was ticked, so no copy was saved."); done(null); return@setPositiveButton }
             busy("Redacting…", {
-                val out = DocStore.newFile(this, f.nameWithoutExtension + " (redacted)")
-                try { Pair(Redaction.apply(f, out, chosen, hiddenDetails = true), out) } catch (e: Exception) { out.delete(); throw e }
+                // Built and checked outside the library first, so an unchecked copy never lands there.
+                val temp = File(cacheDir, "redact-${System.nanoTime()}.pdf")
+                try {
+                    val r = Redaction.apply(f, temp, chosen, hiddenDetails = true)
+                    val out = DocStore.newFile(this, f.nameWithoutExtension + " (redacted)")
+                    try { temp.copyTo(out, overwrite = true) } catch (e: Throwable) { out.delete(); throw e }
+                    Pair(r, out)
+                } finally {
+                    temp.delete()
+                }
             }) { res ->
                 res.onSuccess { (r, out) ->
                     info("Redacted copy saved",
