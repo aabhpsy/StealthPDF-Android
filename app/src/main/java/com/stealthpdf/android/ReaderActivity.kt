@@ -1,6 +1,7 @@
 package com.stealthpdf.android
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -32,10 +33,12 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Reading view: the whole document as one smooth scroll, with pinch and double-tap zoom, Find
@@ -53,8 +56,10 @@ class ReaderActivity : Activity() {
     private lateinit var findBar: LinearLayout
     private lateinit var findField: EditText
     private lateinit var findCount: TextView
-    private var textDoc: PDDocument? = null
-    private val pageText = HashMap<Int, PageText>()
+    // PdfBox isn't safe to use from two threads, so all text reading runs on one thread of its own.
+    private val textWorker = Executors.newSingleThreadExecutor()
+    private var textDoc: PDDocument? = null       // used only on textWorker
+    private val pageText = HashMap<Int, PageText>()  // used only on textWorker
     private val searchToken = AtomicInteger()
     private var hits: List<Hit> = emptyList()
     private var hitAt = -1
@@ -83,7 +88,7 @@ class ReaderActivity : Activity() {
             background = roundRect(Ui.card(context), dp(10).toFloat(), Ui.line(context), dp(1))
             setPadding(dp(12), dp(8), dp(12), dp(8))
             setOnEditorActionListener { _, id, ev ->
-                if (id == EditorInfo.IME_ACTION_SEARCH || ev?.keyCode == KeyEvent.KEYCODE_ENTER) { if (hits.isEmpty()) runFind() else step(1); true } else false
+                if (id == EditorInfo.IME_ACTION_SEARCH || (ev?.keyCode == KeyEvent.KEYCODE_ENTER && ev?.action == KeyEvent.ACTION_DOWN)) { if (hits.isEmpty()) runFind() else step(1); true } else false
             }
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -111,18 +116,29 @@ class ReaderActivity : Activity() {
 
         setContentView(root)
         fitSystemBars()
+        routeBack()
 
         view.dark = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_DARK, false)
         val startPage = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(pageKey(), 0)
-        background({
-            val p = PdfPages(file)
-            val sizes = (0 until p.count).map { p.size(it) }
-            Pair(p, sizes)
-        }) { r ->
-            r.onSuccess { (p, sizes) ->
-                pages = p
-                view.setDocument(p, sizes, startPage)
-            }.onFailure { info("Couldn't open this PDF", it.friendly()); }
+        Ui.worker.execute {
+            val r = runCatching {
+                val p = PdfPages(file)
+                try { Pair(p, (0 until p.count).map { p.size(it) }) } catch (e: Exception) { p.close(); throw e }
+            }
+            Ui.main.post {
+                if (isFinishing || isDestroyed) {
+                    // Closed before the pages were ready: don't leave the file open.
+                    r.getOrNull()?.first?.let { p -> Ui.worker.execute { runCatching { p.close() } } }
+                    return@post
+                }
+                r.onSuccess { (p, sizes) ->
+                    pages = p
+                    view.setDocument(p, sizes, startPage)
+                }.onFailure {
+                    AlertDialog.Builder(this).setTitle("Couldn't open this PDF").setMessage(it.friendly())
+                        .setPositiveButton("OK") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
+                }
+            }
         }
     }
 
@@ -135,12 +151,21 @@ class ReaderActivity : Activity() {
         super.onDestroy()
         searchToken.incrementAndGet()
         view.release()
-        val p = pages; val d = textDoc
-        pages = null; textDoc = null
-        Ui.worker.execute { runCatching { p?.close() }; runCatching { d?.close() } }
+        val p = pages
+        pages = null
+        Ui.worker.execute { runCatching { p?.close() } }
+        // After any search still running, on the same thread, so the document is never closed under it.
+        textWorker.execute { runCatching { textDoc?.close() }; textDoc = null; pageText.clear() }
+        textWorker.shutdown()
     }
 
-    private fun pageKey() = "page_" + file.name
+    @Deprecated("Framework API")
+    override fun onBackPressed() {
+        if (findBar.visibility == View.VISIBLE) closeFind() else finish()
+    }
+
+    // The whole path, so two files with the same name in different folders remember their own page.
+    private fun pageKey() = "page_" + file.absolutePath.hashCode()
 
     // ---------- Menu ----------
 
@@ -174,7 +199,11 @@ class ReaderActivity : Activity() {
 
     // ---------- Find ----------
 
-    private class PageText(val text: String, val boxes: List<RectF?>)
+    /** A page's text and, for each character, its box in page points (4 floats; NaN for added spaces). */
+    private class PageText(val text: String, val boxes: FloatArray) {
+        fun box(i: Int): RectF? = if (i < 0 || 4 * i + 3 >= boxes.size || boxes[4 * i].isNaN()) null
+            else RectF(boxes[4 * i], boxes[4 * i + 1], boxes[4 * i + 2], boxes[4 * i + 3])
+    }
     private class Hit(val page: Int, val rects: List<RectF>)
 
     private fun openFind() {
@@ -201,26 +230,32 @@ class ReaderActivity : Activity() {
         if (query.isEmpty() || pages == null) return
         val token = searchToken.incrementAndGet()
         val count = view.pageCount
-        val needle = query.lowercase()
         findCount.text = "…"
-        background({
-            val found = ArrayList<Hit>()
-            val doc = textDoc ?: PdfOps.open(file).also { textDoc = it }
-            for (i in 0 until count) {
-                if (searchToken.get() != token) return@background found
-                val pt = synchronized(pageText) { pageText[i] } ?: readPage(doc, i).also { synchronized(pageText) { pageText[i] = it } }
-                val hay = pt.text.lowercase()
-                var at = hay.indexOf(needle)
-                while (at >= 0) {
-                    val rects = mergeLine((at until at + needle.length).mapNotNull { pt.boxes.getOrNull(it) })
-                    if (rects.isNotEmpty()) found.add(Hit(i, rects))
-                    at = hay.indexOf(needle, at + needle.length)
+        textWorker.execute {
+            val r = runCatching {
+                val found = ArrayList<Hit>()
+                val doc = textDoc ?: PdfOps.open(file).also { textDoc = it }
+                for (i in 0 until count) {
+                    if (searchToken.get() != token) break
+                    val pt = pageText[i] ?: readPage(doc, i).also { pageText[i] = it }
+                    // Matched on the page's own text, ignoring case, so positions stay those of its letters.
+                    var at = pt.text.indexOf(query, 0, ignoreCase = true)
+                    while (at >= 0) {
+                        val rects = mergeLine((at until at + query.length).mapNotNull { pt.box(it) })
+                        if (rects.isNotEmpty()) found.add(Hit(i, rects))
+                        at = pt.text.indexOf(query, at + query.length, ignoreCase = true)
+                    }
+                    if (i % 10 == 9) { val shown = found.size; Ui.main.post { if (searchToken.get() == token) findCount.text = "$shown…" } }
                 }
-                if (i % 10 == 9) { val shown = found.size; Ui.main.post { if (searchToken.get() == token) findCount.text = "$shown…" } }
+                found
             }
-            found
-        }) { r ->
-            if (searchToken.get() != token) return@background
+            Ui.main.post { if (!isDestroyed) foundDone(token, r) }
+        }
+    }
+
+    private fun foundDone(token: Int, r: Result<List<Hit>>) {
+        run {
+            if (searchToken.get() != token) return
             r.onFailure { findCount.text = ""; info("Couldn't search this PDF", it.friendly()) }
             r.onSuccess { found ->
                 hits = found
@@ -258,23 +293,27 @@ class ReaderActivity : Activity() {
 
     private fun readPage(doc: PDDocument, index: Int): PageText {
         val sb = StringBuilder()
-        val boxes = ArrayList<RectF?>()
+        var boxes = FloatArray(1024)
+        var n = 0
+        fun add(ch: Char, l: Float, t: Float, r: Float, b: Float) {
+            if (4 * n + 4 > boxes.size) boxes = boxes.copyOf(boxes.size * 2)
+            sb.append(ch); boxes[4 * n] = l; boxes[4 * n + 1] = t; boxes[4 * n + 2] = r; boxes[4 * n + 3] = b; n++
+        }
         val stripper = object : PDFTextStripper() {
             override fun writeString(text: String?, textPositions: MutableList<TextPosition>?) {
                 for (p in textPositions ?: return) {
                     val u = p.unicode ?: continue
-                    val box = RectF(p.x, p.y - p.heightDir, p.x + p.widthDirAdj, p.y)
-                    for (ch in u) { sb.append(ch); boxes.add(box) }
+                    for (ch in u) add(ch, p.x, p.y - p.heightDir, p.x + p.widthDirAdj, p.y)
                 }
             }
-            override fun writeWordSeparator() { sb.append(' '); boxes.add(null) }
-            override fun writeLineSeparator() { sb.append(' '); boxes.add(null) }
+            override fun writeWordSeparator() { add(' ', Float.NaN, Float.NaN, Float.NaN, Float.NaN) }
+            override fun writeLineSeparator() { add(' ', Float.NaN, Float.NaN, Float.NaN, Float.NaN) }
         }
         stripper.sortByPosition = true
         stripper.startPage = index + 1
         stripper.endPage = index + 1
         stripper.getText(doc)
-        return PageText(sb.toString(), boxes)
+        return PageText(sb.toString(), boxes.copyOf(4 * n))
     }
 
     fun showPageLabel(page: Int, count: Int) {
@@ -311,6 +350,8 @@ class ReaderActivity : Activity() {
         private val sharp = HashMap<Int, Bitmap>()     // the best picture of each page on screen
         private val sharpWidth = HashMap<Int, Int>()
         private val wanted = HashSet<String>()
+        @Volatile private var generation = 0          // bumped on every zoom change; older render jobs give up
+        private var lastVisible = IntRange.EMPTY
         private var hitRects: Map<Int, List<RectF>> = emptyMap()
         private var current: Hit? = null
         private val scroller = OverScroller(ctx)
@@ -402,10 +443,14 @@ class ReaderActivity : Activity() {
             sx = x.coerceIn(0f, maxX()); sy = y.coerceIn(0f, maxY())
             invalidate()
             if (pageCount > 0) showPageLabel(currentPage(), pageCount)
+            // A page coming into view gets its sharp picture without waiting for the scroll to end.
+            val vis = visible()
+            if (vis != lastVisible) { lastVisible = vis; refreshSharp() }
         }
 
         private fun zoomAround(z: Float, fx: Float, fy: Float) {
             val nz = z.coerceIn(1f, 5f)
+            if (nz != zoom) generation++
             // Keep the point under the fingers still.
             val cx = (sx + fx) / zoom; val cy = (sy + fy) / zoom
             zoom = nz
@@ -471,21 +516,30 @@ class ReaderActivity : Activity() {
             val vis = visible()
             if (vis.isEmpty()) return
             sharp.keys.filter { it !in vis }.forEach { sharp.remove(it); sharpWidth.remove(it) }
-            val target = min((baseW * zoom).roundToInt(), MAX_RENDER_PX)
+            val gen = generation
             for (i in vis) {
+                val target = targetWidth(i)
                 if ((sharpWidth[i] ?: 0) == target) continue
                 val key = "$i/$target"
                 if (!wanted.add(key)) continue
                 Ui.worker.execute {
-                    val bmp = runCatching { p.render(i, target) }.getOrNull()
+                    val bmp = if (gen != generation) null else runCatching { p.render(i, target) }.getOrNull()
                     Ui.main.post {
                         wanted.remove(key)
-                        if (bmp != null && doc === p && i in visible() && min((baseW * zoom).roundToInt(), MAX_RENDER_PX) == target) {
+                        if (bmp != null && doc === p && i in visible() && targetWidth(i) == target) {
                             sharp[i] = bmp; sharpWidth[i] = target; invalidate()
                         }
                     }
                 }
             }
+        }
+
+        // The width to draw page [i] at for the current zoom, capped by pixel count so a tall page
+        // never makes a bitmap too big to draw.
+        private fun targetWidth(i: Int): Int {
+            val (pw, ph) = sizes[i]
+            val byPixels = sqrt(MAX_RENDER_PIXELS * pw.toDouble() / max(1, ph)).toInt()
+            return max(1, min((baseW * zoom).roundToInt(), byPixels))
         }
 
         override fun onDraw(c: Canvas) {
@@ -496,7 +550,7 @@ class ReaderActivity : Activity() {
             for (i in visible()) {
                 val dst = RectF(margin, tops[i], margin + baseW, tops[i] + heights[i])
                 c.drawRect(dst, paper)
-                val bmp = sharp[i] ?: p.cached(i, min(baseW.roundToInt(), MAX_RENDER_PX))
+                val bmp = sharp[i] ?: p.cached(i, min(baseW.roundToInt(), targetWidth(i)))
                 if (bmp != null && !bmp.isRecycled) c.drawBitmap(bmp, null, dst, pagePaint)
                 val k = baseW / max(1, sizes[i].first)
                 hitRects[i]?.forEach { r ->
@@ -510,4 +564,4 @@ class ReaderActivity : Activity() {
     }
 }
 
-private const val MAX_RENDER_PX = 2400
+private const val MAX_RENDER_PIXELS = 12_000_000.0
