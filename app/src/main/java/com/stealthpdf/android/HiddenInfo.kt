@@ -31,6 +31,8 @@ class HiddenReport {
     var editorData = 0
     var comments = 0
     val total get() = details + attachments + scripts + editorData + comments
+    /** The copy had printing or copying limits, which an edited copy can't keep. */
+    var limitsRemoved = false
 }
 
 /**
@@ -47,7 +49,7 @@ object HiddenInfo {
     )
     private val riskyActions = setOf("JavaScript", "Launch", "ImportData", "Rendition", "SubmitForm", "GoToE")
     private val commentPersonal = listOf("T", "M", "CreationDate").map(COSName::getPDFName)
-    private val annotPayload = listOf("Contents", "RC", "T", "Subj", "FS", "Popup", "M", "CreationDate").map(COSName::getPDFName)
+    private val annotPayload = listOf("Contents", "RC", "T", "Subj", "FS", "Popup", "M", "CreationDate", "AP", "IRT", "RT").map(COSName::getPDFName)
     private val THUMB = COSName.getPDFName("Thumb")
     private val PIECE_INFO = COSName.getPDFName("PieceInfo")
     private val LAST_MODIFIED = COSName.getPDFName("LastModified")
@@ -58,6 +60,7 @@ object HiddenInfo {
     private val JS = COSName.getPDFName("JS")
     private val NEXT = COSName.getPDFName("Next")
     private val XFA = COSName.getPDFName("XFA")
+    private val NEEDS_RENDERING = COSName.getPDFName("NeedsRendering")
 
     /** Counts what [clean] would take out with every kind switched on, without changing anything. */
     fun inspect(file: File, password: String? = null): HiddenReport =
@@ -77,9 +80,14 @@ object HiddenInfo {
                     add(COSString(ByteArray(16).also(rnd::nextBytes)))
                 }
             }
+            report.limitsRemoved = doc.isEncrypted
             if (doc.isEncrypted) doc.setAllSecurityToBeRemoved(true)
-            try { doc.save(tmp) } catch (e: Exception) { tmp.delete(); throw e }
-            if (!tmp.renameTo(dest)) { tmp.copyTo(dest, true); tmp.delete() }
+            try {
+                doc.save(tmp)
+                if (!tmp.renameTo(dest)) tmp.copyTo(dest, true)
+            } finally {
+                tmp.delete()
+            }
             return report
         }
     }
@@ -107,7 +115,7 @@ object HiddenInfo {
             if (o.scripts) scriptsListed += drop(names, COSName.JAVA_SCRIPT, remove)
         }
         if (o.scripts) (catalog.getDictionaryObject(COSName.ACRO_FORM) as? COSDictionary)?.let { acro ->
-            if (acro.containsKey(XFA)) { scriptsListed++; if (remove) acro.removeItem(XFA) }
+            if (acro.containsKey(XFA)) { scriptsListed++; if (remove) { acro.removeItem(XFA); catalog.removeItem(NEEDS_RENDERING) } }
         }
 
         // Pages: comments, attachment comments, thumbnails.
@@ -155,6 +163,7 @@ object HiddenInfo {
         while (stack.isNotEmpty()) {
             var item = stack.removeLast()
             if (item is COSObject) item = item.`object` ?: continue
+            if (item !is COSDictionary && item !is COSArray) continue   // leaf values hold nothing to visit
             if (!seen.add(item)) continue
             when (item) {
                 is COSDictionary -> {
@@ -172,7 +181,7 @@ object HiddenInfo {
                         if (d.containsKey(AA)) { r.scripts++; if (remove) d.removeItem(AA) }
                         for (key in listOf(OPEN_ACTION, COSName.A)) {
                             val act = d.getDictionaryObject(key) as? COSDictionary ?: continue
-                            if (isRisky(act, 0)) { r.scripts++; if (remove) d.removeItem(key) }
+                            if (isRisky(act, 0, Collections.newSetFromMap(IdentityHashMap()))) { r.scripts++; if (remove) d.removeItem(key) }
                         }
                         if (remove && (d.getDictionaryObject(COSName.S) as? COSName)?.name == "JavaScript") d.removeItem(JS)
                     }
@@ -188,28 +197,30 @@ object HiddenInfo {
     }
 
     // An action is risky when it, or any action after it in its /Next chain, is.
-    private fun isRisky(act: COSDictionary, depth: Int): Boolean {
+    // Each action is looked at once, so a crafted chain that repeats itself can't run away.
+    private fun isRisky(act: COSDictionary, depth: Int, seen: MutableSet<COSDictionary>): Boolean {
         if (depth > 32) return true
+        if (!seen.add(act)) return false
         if ((act.getDictionaryObject(COSName.S) as? COSName)?.name in riskyActions) return true
         return when (val next = act.getDictionaryObject(NEXT)) {
-            is COSDictionary -> isRisky(next, depth + 1)
-            is COSArray -> (0 until next.size()).any { (next.getObject(it) as? COSDictionary)?.let { n -> isRisky(n, depth + 1) } == true }
+            is COSDictionary -> isRisky(next, depth + 1, seen)
+            is COSArray -> (0 until next.size()).any { (next.getObject(it) as? COSDictionary)?.let { n -> isRisky(n, depth + 1, seen) } == true }
             else -> false
         }
     }
 
     private fun drop(parent: COSDictionary, key: COSName, remove: Boolean): Int {
         if (!parent.containsKey(key)) return 0
-        val n = countNameTree(parent.getDictionaryObject(key) as? COSDictionary, 0)
+        val n = countNameTree(parent.getDictionaryObject(key) as? COSDictionary, 0, Collections.newSetFromMap(IdentityHashMap()))
         if (remove) parent.removeItem(key)
         return maxOf(1, n)
     }
 
-    private fun countNameTree(node: COSDictionary?, depth: Int): Int {
-        if (node == null || depth > 32) return 0
+    private fun countNameTree(node: COSDictionary?, depth: Int, seen: MutableSet<COSDictionary>): Int {
+        if (node == null || depth > 32 || !seen.add(node)) return 0
         var n = (node.getDictionaryObject(COSName.NAMES) as? COSArray)?.size()?.div(2) ?: 0
         (node.getDictionaryObject(COSName.KIDS) as? COSArray)?.let { kids ->
-            for (i in 0 until kids.size()) n += countNameTree(kids.getObject(i) as? COSDictionary, depth + 1)
+            for (i in 0 until kids.size()) n += countNameTree(kids.getObject(i) as? COSDictionary, depth + 1, seen)
         }
         return n
     }
@@ -223,6 +234,11 @@ fun Activity.hiddenInfoDialog(f: File, done: (File?) -> Unit) {
     busy("Checking for hidden info…", { HiddenInfo.inspect(f) }) { r ->
         r.onFailure { info("Couldn't check this PDF", it.friendly()); done(null) }
         r.onSuccess { found ->
+            if (found.total == 0) {
+                info("No hidden info found", "This PDF has no author or software details, attachments, scripts, editor leftovers or comments to take out.")
+                done(null)
+                return@onSuccess
+            }
             fun line(what: String, n: Int) = if (n == 0) "$what (none found)" else "$what ($n found)"
             val labels = arrayOf(
                 line("Author, title, software and dates", found.details),
@@ -232,7 +248,8 @@ fun Activity.hiddenInfoDialog(f: File, done: (File?) -> Unit) {
                 line("Comments and markup", found.comments),
             )
             // Comments are usually wanted, so they stay unless ticked.
-            val checked = booleanArrayOf(found.details > 0, found.attachments > 0, found.scripts > 0, found.editorData > 0, false)
+            // Details stay ticked even when none are counted: dates and the file ID are cleared with them.
+            val checked = booleanArrayOf(true, found.attachments > 0, found.scripts > 0, found.editorData > 0, false)
             AlertDialog.Builder(this)
                 .setTitle(if (found.total == 0) "No hidden info found" else "Take out hidden info")
                 .setMultiChoiceItems(labels, checked) { _, which, on -> checked[which] = on }
@@ -246,12 +263,14 @@ fun Activity.hiddenInfoDialog(f: File, done: (File?) -> Unit) {
                         res.onSuccess { (rep, out) ->
                             info("Clean copy saved",
                                 "Took out ${rep.total} hidden item${if (rep.total == 1) "" else "s"} and saved \"${out.nameWithoutExtension}\". " +
-                                    "The original is unchanged. Share the clean copy instead. What shows on the pages is not touched.")
+                                    "The original is unchanged. Share the clean copy instead. What shows on the pages is not touched." +
+                                    if (rep.limitsRemoved) " The original's printing and copying limits are not kept in the copy." else "")
                             done(out)
                         }.onFailure { info("Couldn't clean this PDF", it.friendly()); done(null) }
                     }
                 }
                 .setNegativeButton("Cancel") { _, _ -> done(null) }
+                .setOnCancelListener { done(null) }   // Back or a tap outside
                 .show()
         }
     }
