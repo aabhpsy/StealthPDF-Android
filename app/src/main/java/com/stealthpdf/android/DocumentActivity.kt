@@ -424,6 +424,7 @@ class DocumentActivity : Activity() {
         menu.add(0, 5, 0, "Rename")
         menu.add(0, 6, 0, "Reverse page order")
         menu.add(0, 7, 0, "Remove password or limits")
+        menu.add(0, 11, 0, "Redact (remove for good)")
         menu.add(0, 8, 0, "Make text searchable")
         menu.add(0, 9, 0, "Help")
         return true
@@ -444,6 +445,7 @@ class DocumentActivity : Activity() {
             7 -> removeLimits()
             8 -> withSaved { startOcr() }
             9 -> HelpActivity.open(this)
+            11 -> withSaved { redact() }
         }
         return true
     }
@@ -534,6 +536,8 @@ class DocumentActivity : Activity() {
                 .onFailure { info("Couldn't split", it.friendly()) }
         }
     }
+
+    private fun redact() = redactDialog(file) { out -> if (out != null) open(this, out) }
 
     private fun startOcr() = OcrScreen.start(this, file, security == PdfOps.Security.RESTRICTED) { reload(force = true) }
 
