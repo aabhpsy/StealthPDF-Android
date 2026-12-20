@@ -121,6 +121,7 @@ class DocumentActivity : Activity() {
         val tools = hbox(4) {
             fun tool(icon: Int, text: String, choice: Boolean, go: () -> Unit) =
                 toolButton(icon, text) { go() }.also { addWrap(it); if (choice) needsChoice.add(it) }
+            tool(R.drawable.ic_visibility, "Read", false) { withSaved { ReaderActivity.open(this@DocumentActivity, file) } }
             tool(R.drawable.ic_rotate_right, "Turn", true) { turnSelected() }
             tool(R.drawable.ic_chevron_left, "Earlier", true) { moveSelected(-1) }
             tool(R.drawable.ic_chevron_right, "Later", true) { moveSelected(1) }
@@ -424,6 +425,7 @@ class DocumentActivity : Activity() {
         menu.add(0, 5, 0, "Rename")
         menu.add(0, 6, 0, "Reverse page order")
         menu.add(0, 7, 0, "Remove password or limits")
+        menu.add(0, 10, 0, "Remove hidden info")
         menu.add(0, 11, 0, "Redact (remove for good)")
         menu.add(0, 8, 0, "Make text searchable")
         menu.add(0, 9, 0, "Help")
@@ -445,6 +447,7 @@ class DocumentActivity : Activity() {
             7 -> removeLimits()
             8 -> withSaved { startOcr() }
             9 -> HelpActivity.open(this)
+            10 -> withSaved { hiddenInfo() }
             11 -> withSaved { redact() }
         }
         return true
@@ -540,6 +543,8 @@ class DocumentActivity : Activity() {
     private fun redact() = redactDialog(file) { out -> if (out != null) open(this, out) }
 
     private fun startOcr() = OcrScreen.start(this, file, security == PdfOps.Security.RESTRICTED) { reload(force = true) }
+
+    private fun hiddenInfo() = hiddenInfoDialog(file) { out -> if (out != null) open(this, out) }
 
     private fun removeLimits() {
         if (security == PdfOps.Security.NONE) { info("Nothing to remove", "This PDF has no password and no printing or copying limits."); return }
