@@ -21,6 +21,8 @@ This is the phone companion to the desktop app at [stealthpdf.com](https://steal
   you can search, select and copy. English and Nepali are built in; add other languages from
   a Tesseract `.traineddata` file.
 - **Remove a password** you know, or printing and copying limits.
+- **Remove hidden info** before sharing: author, software and dates, metadata, attached files, scripts and
+  editor leftovers (and comments, if you tick them), saved as a clean copy.
 - **Share** or **save** any PDF to your phone.
 - **Copies on your phone:** pick a folder once and every document is copied there and kept up
   to date, so nothing is lost if the app is removed. Choose the folder again to bring them back.
