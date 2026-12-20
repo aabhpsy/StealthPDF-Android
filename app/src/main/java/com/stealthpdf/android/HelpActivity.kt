@@ -100,6 +100,11 @@ class HelpActivity : Activity() {
             "Open the document and choose Remove hidden info in the menu. StealthPDF shows how much it found of each kind: the author, software and dates, attached files, scripts, editor leftovers and comments. " +
                 "Tick what to take out and a clean copy is saved; the original stays as it was. Comments stay unless you tick them, and what shows on the pages is not touched.",
             "metadata privacy author attachment script clean strip share"),
+        Topic("redact", R.drawable.ic_visibility, "Remove words and personal details for good",
+            "Open the document and choose Redact in the menu. Type any words or names to remove and tick the kinds of detail to look for: email addresses, phone numbers, card numbers, bank account numbers, dates or web addresses. " +
+                "Everything found is listed with its page; untick any you want to keep, then save. The words are taken out of the file, not just covered, and the copy is checked before it's kept. " +
+                "Pages with something removed become pictures, so their text can't be copied afterwards. Scanned pages need Make text searchable first.",
+            "redact black out hide remove name email phone card bank iban privacy"),
         Topic("share", R.drawable.ic_share, "Share or save to the phone",
             "Share sends a copy to another app. Save to phone, in a document's menu or its three dots, puts a copy in a folder you choose.",
             "send export email whatsapp download"),

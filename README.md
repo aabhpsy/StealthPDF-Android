@@ -20,6 +20,7 @@ This is the phone companion to the desktop app at [stealthpdf.com](https://steal
 - **Fill forms** in PDFs that have form fields, then lock the answers or keep them editable.
 - **Type text** anywhere on a page, and **sign** with a saved signature.
 - **Compress** large PDFs. A smaller copy is kept only when it is really smaller.
+- **Redact** words, names, emails, phone, card and bank numbers, dates and web addresses: they are removed from the file, not just covered, and the copy is checked before it is kept.
 - **Make text searchable (OCR):** reads scanned pages on the phone and adds hidden text, so
   you can search, select and copy. English and Nepali are built in; add other languages from
   a Tesseract `.traineddata` file.
