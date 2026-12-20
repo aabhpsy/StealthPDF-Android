@@ -83,6 +83,11 @@ class HelpActivity : Activity() {
             "In the language list for Make text searchable, tap Add a language and pick a .traineddata file. Free files for over 100 languages are on the Tesseract tessdata_fast page, " +
                 "and the language list has a button that opens it. Languages you added can be removed there too.",
             "ocr hindi traineddata tesseract download"),
+        Topic("read", R.drawable.ic_visibility, "Read a document, find words, dark pages",
+            "Open a document and tap Read. Scroll through all the pages, pinch or double-tap to zoom, and choose Go to page in the menu to jump. " +
+                "Find marks every match and steps through them with the arrows; scanned pages need Make text searchable first. " +
+                "Dark pages shows light text on dark paper for reading at night; the file itself doesn't change. The next time, it opens at the page you were reading.",
+            "read view zoom find search night dark mode page jump"),
         Topic("compress", R.drawable.ic_compress, "Make a file smaller",
             "Choose Compress in a document's menu, or Make smaller from a document's three dots. Light keeps the best quality, Strong makes the smallest file. " +
                 "A smaller copy is saved and the original stays as it was. If a file is already compact, nothing new is saved.",

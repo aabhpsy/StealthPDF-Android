@@ -121,6 +121,7 @@ class DocumentActivity : Activity() {
         val tools = hbox(4) {
             fun tool(icon: Int, text: String, choice: Boolean, go: () -> Unit) =
                 toolButton(icon, text) { go() }.also { addWrap(it); if (choice) needsChoice.add(it) }
+            tool(R.drawable.ic_visibility, "Read", false) { withSaved { ReaderActivity.open(this@DocumentActivity, file) } }
             tool(R.drawable.ic_rotate_right, "Turn", true) { turnSelected() }
             tool(R.drawable.ic_chevron_left, "Earlier", true) { moveSelected(-1) }
             tool(R.drawable.ic_chevron_right, "Later", true) { moveSelected(1) }

@@ -11,6 +11,9 @@ This is the phone companion to the desktop app at [stealthpdf.com](https://steal
 - **Scan with the camera:** the page outline is found live, then straightened and cleaned up.
   Choose Auto color, Gray, Black & white or Original. Scan many pages in one go.
 - **Import** photos and PDFs from your phone, or share them to StealthPDF from other apps.
+- **Read** any document in one smooth scroll with pinch and double-tap zoom, **find** words (every match
+  marked, step through them), **go to a page**, and **dark pages** for reading at night. It reopens at the
+  page you were reading.
 - **Arrange pages:** turn, move, delete, reverse, undo. Copy chosen pages to a new PDF.
 - **Merge** several PDFs, **split** by page ranges, every few pages or every page.
 - **Add pages** to an existing PDF from the camera, photos or another PDF.
